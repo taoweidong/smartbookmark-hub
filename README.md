@@ -11,7 +11,7 @@
 [![CI](https://github.com/taoweidong/smartbookmark-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/taoweidong/smartbookmark-hub/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Manifest V3](https://img.shields.io/badge/Manifest%20V3-Chrome%20%E2%89%A5%20116-4285F4?logo=googlechrome&logoColor=white)](docs/SmartBookmark-Hub-技术方案.md)
-[![Tests](https://img.shields.io/badge/tests-533%20passing-brightgreen)](src)
+[![Tests](https://img.shields.io/badge/tests-729%20passing-brightgreen)](src)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](package.json)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)](https://github.com/taoweidong/smartbookmark-hub/pulls)
 
@@ -86,9 +86,9 @@ npm install            # Node 20+，无需额外全局依赖
 npm run dev            # 网页预览（Demo 数据）
 npm run build          # 构建扩展产物到 dist/
 npm run typecheck      # TypeScript 严格类型检查
-npm run test           # Vitest 单元 + 组件测试（533 例）
-npm run test:coverage  # Vitest 覆盖率报告（v8，输出 coverage/）
-npm run e2e            # Playwright 驱动真实 Chromium 的端到端验证（52 项断言）
+npm run test           # Vitest 单元 + 组件测试（42 文件 / 729 例，含 src/core 与 src/background）
+npm run test:coverage  # Vitest 覆盖率报告（v8，输出 coverage/；语句 94% / 分支 87.6%）
+npm run e2e            # Playwright 驱动真实 Chromium 的端到端验证（75 项断言）
 npm run package        # 打包 dist/ 为 zip
 npm run icons          # 重新生成品牌图标
 ```
@@ -123,8 +123,10 @@ npm run icons          # 重新生成品牌图标
 
 1. Fork 并创建分支：`git checkout -b feat/my-feature`
 2. 提交信息使用中文前缀：`feat: ` / `fix: ` / `test: ` / `chore: ` / `docs: `
-3. 确保 `npm run typecheck && npm run test` 通过，涉及 UI 的改动请补充 `npm run e2e`
+3. 确保 `npm run typecheck && npm run test` 通过（前端 + 后端一并运行，不允许只跑一侧），涉及 UI 的改动请补充 `npm run build && npm run e2e`
 4. 发起 Pull Request，描述清楚动机与改动范围
+
+完整的协作与测试门禁规范见 [agent.md](agent.md)：测试未通过不得提交，需先定位修复再重新验证；缺陷修复遵循红→绿。
 
 提交 Bug 时请附：Chrome 版本、复现步骤、控制台报错（如有）。
 

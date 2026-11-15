@@ -170,4 +170,38 @@ describe('泛化标题守卫（v2 R3a）', () => {
     expect(groups).toHaveLength(1);
     expect(groups[0].reason).toBe('title');
   });
+
+  it('路径里编码的分隔符不与真实分隔符判为同一 URL（v3 S10）', () => {
+    expect(
+      findDuplicates(
+        [bm('a', 'React 教程', 'https://a.com/x%2Fy'), bm('b', '数据库索引', 'https://a.com/x/y')],
+        opts,
+      ),
+    ).toEqual([]);
+  });
+
+  it('跨站同名标题组不报 100% 相似度（v3 S11）', () => {
+    const groups = findDuplicates(
+      [bm('a', '同一个教程', 'https://a.com/post'), bm('b', '同一个教程', 'https://b.com/article')],
+      opts,
+    );
+    expect(groups).toHaveLength(1);
+    expect(groups[0].reason).toBe('title');
+    expect(groups[0].similarity).toBeLessThan(1);
+  });
+
+  it('同站同名与 URL 完全一致的组仍报 100%（v3 S11）', () => {
+    const sameHost = findDuplicates(
+      [bm('a', '同一个教程', 'https://a.com/post'), bm('b', '同一个教程', 'https://a.com/article')],
+      opts,
+    );
+    expect(sameHost[0].similarity).toBe(1);
+
+    const sameUrl = findDuplicates(
+      [bm('a', '甲', 'https://a.com/p'), bm('b', '乙', 'https://a.com/p?utm_source=x')],
+      opts,
+    );
+    expect(sameUrl[0].reason).toBe('url');
+    expect(sameUrl[0].similarity).toBe(1);
+  });
 });

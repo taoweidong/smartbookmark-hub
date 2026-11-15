@@ -60,7 +60,7 @@ export default function App() {
   };
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden bg-bg">
+    <div className="relative flex min-h-0 flex-[1_1_auto] flex-col overflow-hidden bg-bg">
       <div className="aurora-layer" style={{ opacity: 0.5 }} aria-hidden="true" />
       <div className="grain-layer" aria-hidden="true" />
 

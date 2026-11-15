@@ -393,18 +393,59 @@ describe('omnibox 健壮性与缓存代次（v2 R4.2）', () => {
     expect(suggest).toHaveBeenCalledWith([]);
   });
 
-  it('onInputEntered 打开失败时静默降级，不产生 unhandled rejection', async () => {
+  it('onInputEntered 打开失败时静默降级：不重试、不改当前 tab、无 unhandled rejection', async () => {
     await loadBackground();
-    mock.tabs.create.mockImplementation((_props, cb) => {
-      mock.runtime.lastError = { message: 'tabs 故障' };
-      cb?.({});
-      mock.runtime.lastError = undefined;
-      return undefined;
-    });
-    expect(() =>
-      mock.omnibox.onInputEntered.trigger('https://www.zhihu.com/q/1', 'currentTab'),
-    ).not.toThrow();
-    await flush();
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => rejections.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      mock.tabs.create.mockImplementation((_props, cb) => {
+        mock.runtime.lastError = { message: 'tabs 故障' };
+        cb?.({});
+        mock.runtime.lastError = undefined;
+        return undefined;
+      });
+      mock.omnibox.onInputEntered.trigger('https://www.zhihu.com/q/1', 'currentTab');
+      await flush();
+
+      // 失败路径确实被走到：尝试过新标签页打开，且只尝试一次
+      expect(mock.tabs.create).toHaveBeenCalledTimes(1);
+      expect(mock.tabs.create).toHaveBeenCalledWith(
+        { url: 'https://www.zhihu.com/q/1', active: true },
+        expect.any(Function),
+      );
+      // 静默降级＝不做任何补偿性导航，绝不退回原地覆盖或搜索引擎
+      expect(mock.tabs.update).not.toHaveBeenCalled();
+      expect(mock.windows.create).not.toHaveBeenCalled();
+      expect(mock.search.query).not.toHaveBeenCalled();
+      expect(rejections).toEqual([]);
+
+      // SW 未被这次失败卡死：后续建议链路照常工作
+      const suggest = await searchOnce('知乎问题');
+      expect(suggest).toHaveBeenCalledTimes(1);
+      expect((suggest.mock.calls[0][0] as unknown[]).length).toBeGreaterThan(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('自由文本搜索失败时同样静默降级，不产生 unhandled rejection', async () => {
+    await loadBackground();
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => rejections.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      mock.search.query.mockRejectedValue(new Error('search 故障'));
+      mock.omnibox.onInputEntered.trigger('随便搜点啥', 'currentTab');
+      await flush();
+
+      expect(mock.search.query).toHaveBeenCalledWith({ text: '随便搜点啥', disposition: 'NEW_TAB' });
+      expect(mock.tabs.create).not.toHaveBeenCalled();
+      expect(mock.tabs.update).not.toHaveBeenCalled();
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   it('构建期间书签变化，过期结果不写入缓存', async () => {

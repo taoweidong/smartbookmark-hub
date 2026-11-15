@@ -59,7 +59,7 @@ describe('parseNetscapeHtml', () => {
     expect(parsed.folders).toBe(collectFolders(tree).length);
   });
 
-  it('丢弃非 http 链接与脚本内容', () => {
+  it('丢弃可执行 scheme 与脚本内容，非可执行 scheme 原样保留', () => {
     const html = `<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>
       <DT><A HREF="javascript:alert(1)">恶意</A>
       <DT><A HREF="https://safe.com/">安全</A>
@@ -67,10 +67,11 @@ describe('parseNetscapeHtml', () => {
       <DL><p><DT><A HREF="chrome://settings/">内部</A></DL><p>
     </DL><p><script>alert(1)</script>`;
     const parsed = parseNetscapeHtml(html);
-    expect(parsed.bookmarks).toBe(1);
+    expect(parsed.bookmarks).toBe(2);
     expect(parsed.folders).toBe(1);
     expect(JSON.stringify(parsed.tree)).not.toContain('javascript:');
     expect(JSON.stringify(parsed.tree)).not.toContain('alert');
+    expect(parsed.tree[1].children![0].url).toBe('chrome://settings/');
   });
 
   it('空文件返回零计数', () => {
@@ -129,5 +130,39 @@ describe('JSON 备份标签校验', () => {
   it('缺失 tags 字段时返回空映射', () => {
     const parsed = parseJsonBackup(JSON.stringify({ format: 'smartbookmark-hub', tree: [] }));
     expect(parsed.tags).toEqual({});
+  });
+});
+
+describe('HTML 导出不含可执行 scheme（v3 S11）', () => {
+  it('javascript: / data: / vbscript: 链接被剔除，安全链接原样保留', () => {
+    const tree: BookmarkNode[] = [
+      {
+        id: '1',
+        title: '书签栏',
+        children: [
+          { id: 'bad1', title: '脚本', url: 'javascript:alert(1)', parentId: '1' },
+          { id: 'bad2', title: '内联文档', url: 'data:text/html,<script>alert(1)</script>', parentId: '1' },
+          { id: 'bad3', title: 'vbs', url: 'vbscript:msgbox(1)', parentId: '1' },
+          { id: 'ok', title: '正常页', url: 'https://safe.example.com/', parentId: '1' },
+        ],
+      },
+    ];
+    const html = toNetscapeHtml(tree);
+    expect(html).not.toContain('javascript:');
+    expect(html).not.toContain('data:text/html');
+    expect(html).not.toContain('vbscript:');
+    expect(html).toContain('HREF="https://safe.example.com/"');
+    expect(html).toContain('正常页');
+    expect(html).not.toContain('脚本');
+  });
+
+  it('chrome:// 与 file:// 等非可执行 scheme 仍照常导出', () => {
+    const tree: BookmarkNode[] = [
+      { id: 'c', title: '设置页', url: 'chrome://settings/' },
+      { id: 'f', title: '本地文件', url: 'file:///C:/a.txt' },
+    ];
+    const html = toNetscapeHtml(tree);
+    expect(html).toContain('HREF="chrome://settings/"');
+    expect(html).toContain('HREF="file:///C:/a.txt"');
   });
 });

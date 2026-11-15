@@ -11,6 +11,12 @@ function countNodes(nodes: TrashNode[]): number {
   return nodes.reduce((total, node) => total + 1 + countNodes(node.children ?? []), 0);
 }
 
+// 展开视图与递归计数同口径：拍平整棵子树并带层级缩进，
+// 否则含文件夹的批次会出现「N 项」与可见行数对不上的落差
+function flattenNodes(nodes: TrashNode[], depth = 0): { node: TrashNode; depth: number }[] {
+  return nodes.flatMap((node) => [{ node, depth }, ...flattenNodes(node.children ?? [], depth + 1)]);
+}
+
 export function TrashPanel({ requestConfirm }: { requestConfirm(request: ConfirmRequest): void }) {
   const [batches, setBatches] = useState<TrashBatch[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -116,14 +122,20 @@ export function TrashPanel({ requestConfirm }: { requestConfirm(request: Confirm
                         </span>
                       </span>
                     </button>
-                    <button type="button" className="btn btn-sm" disabled={busy} onClick={() => void restore(batch)}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      aria-label={`恢复批次：${batch.label}（${count} 项）`}
+                      disabled={busy}
+                      onClick={() => void restore(batch)}
+                    >
                       <Undo2 size={12} aria-hidden="true" />
                       恢复
                     </button>
                     <button
                       type="button"
                       className="icon-btn h-6 w-6 hover:!text-danger"
-                      aria-label="永久删除这一批"
+                      aria-label={`永久删除批次：${batch.label}（${count} 项）`}
                       disabled={busy}
                       onClick={() =>
                         requestConfirm({
@@ -150,17 +162,20 @@ export function TrashPanel({ requestConfirm }: { requestConfirm(request: Confirm
                   </div>
                   {open && (
                     <ul className="max-h-[220px] space-y-0.5 overflow-y-auto border-t border-line px-2.5 py-2">
-                      {batch.nodes.map((node) => (
-                        <li key={node.id} className="flex items-center gap-2">
+                      {flattenNodes(batch.nodes).map(({ node, depth }) => (
+                        <li key={node.id} className="flex items-center gap-2" style={{ paddingLeft: depth * 12 }}>
                           {node.url ? (
                             <FileText size={11} className="shrink-0 text-text-faint" aria-hidden="true" />
                           ) : (
                             <Folder size={11} className="shrink-0 text-info" aria-hidden="true" />
                           )}
                           <span className="clamp-1 min-w-0 flex-1 text-[11.5px] text-text-dim">{node.title || '未命名'}</span>
-                          <span className="mono clamp-1 hidden max-w-[40%] shrink-0 text-[10px] text-text-faint sm:block">
-                            {node.parentTitles.join(' / ') || '书签栏'}
-                          </span>
+                          {/* 批次内祖先已由缩进表达，路径列只标批次外的外部祖先 */}
+                          {depth === 0 && (
+                            <span className="mono clamp-1 hidden max-w-[40%] shrink-0 text-[10px] text-text-faint sm:block">
+                              {node.parentTitles.join(' / ') || '书签栏'}
+                            </span>
+                          )}
                         </li>
                       ))}
                     </ul>

@@ -24,6 +24,8 @@ export interface ScanOptions {
 }
 
 const MAX_REPORTS = 10;
+// 网络抖动与超时是瞬时状态：按短 TTL 缓存，避免一次抖动被固化 cacheDays（默认 7）天
+const TRANSIENT_CACHE_MS = 30 * 60_000;
 
 async function persist(report: ScanReport): Promise<void> {
   await cache.set(CACHE_PREFIX.report + report.id, report);
@@ -75,12 +77,17 @@ export async function runScan(opts: ScanOptions): Promise<ScanReport> {
   report.cancelled = false;
   report.finishedAt = undefined;
 
-  // 续扫集合：失败项 + 已检测项（含 ok）。旧报告没有 checkedIds 时按旧语义仅由失败项反推
-  const checkedIds = (report.checkedIds ??= []);
-  const doneIds = new Set<string>([
-    ...checkedIds,
-    ...[...report.deadLinks, ...report.blocked, ...report.errors].map((item) => item.bookmark.id),
-  ]);
+  // 续扫集合：失败项 + 已检测项（含 ok）。旧报告没有 checkedIds 时按旧语义仅由失败项反推。
+  // 报告可能是几小时前的缓存，其间书签会被删除：只保留仍在当前目标里的 id，
+  // 否则 checked 超过 total，进度条溢出且续扫漏扫。
+  const targetIds = new Set(targets.map((item) => item.id));
+  const doneIds = new Set(
+    [
+      ...(report.checkedIds ?? []),
+      ...[...report.deadLinks, ...report.blocked, ...report.errors].map((item) => item.bookmark.id),
+    ].filter((id) => targetIds.has(id)),
+  );
+  const checkedIds = (report.checkedIds = [...doneIds]);
   report.checked = doneIds.size;
   report.cursor = report.checked;
 
@@ -99,7 +106,11 @@ export async function runScan(opts: ScanOptions): Promise<ScanReport> {
       const key = healthKey(bookmark.url);
 
       let health = opts.force ? undefined : await cache.get<LinkHealth>(key);
-      if (health && Date.now() - health.checkedAt > cacheWindow) health = undefined;
+      if (health) {
+        const window =
+          health.status === 'error' || health.status === 'timeout' ? TRANSIENT_CACHE_MS : cacheWindow;
+        if (Date.now() - health.checkedAt > window) health = undefined;
+      }
       if (!health) {
         health = await checkLink(bookmark.url, {
           timeoutMs: opts.timeoutMs,

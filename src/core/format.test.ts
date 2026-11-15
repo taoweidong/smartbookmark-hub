@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   clamp,
   escapeHtml,
@@ -10,6 +10,7 @@ import {
   truncate,
   uid,
   weekdayLabel,
+  yieldToBrowser,
 } from './format';
 
 const MINUTE = 60_000;
@@ -100,5 +101,39 @@ describe('formatDate / truncate / clamp / uid', () => {
     const b = uid('tab');
     expect(a).toMatch(/^tab_/);
     expect(a).not.toBe(b);
+  });
+});
+
+describe('yieldToBrowser 后台标签页兜底（v3 S11）', () => {
+  it('rAF 永不回调时仍由超时兜底 resolve，不会永久挂起', async () => {
+    vi.useFakeTimers();
+    const original = globalThis.requestAnimationFrame;
+    // 后台/被遮挡的标签页里 rAF 会暂停：回调永远不来
+    globalThis.requestAnimationFrame = (() => 0) as typeof requestAnimationFrame;
+    try {
+      let settled = false;
+      const pending = yieldToBrowser().then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await pending;
+      expect(settled).toBe(true);
+    } finally {
+      globalThis.requestAnimationFrame = original;
+      vi.useRealTimers();
+    }
+  });
+
+  it('rAF 正常回调时立即 resolve，不等超时', async () => {
+    const original = globalThis.requestAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: () => void) => {
+      cb();
+      return 0;
+    }) as typeof requestAnimationFrame;
+    try {
+      await expect(yieldToBrowser()).resolves.toBeUndefined();
+    } finally {
+      globalThis.requestAnimationFrame = original;
+    }
   });
 });

@@ -79,11 +79,11 @@ export function BookmarksView({
   const currentFolder = folders.find((folder) => folder.id === activeId) ?? folders[0];
   const folderId = currentFolder?.id ?? '1';
 
-  // 切换文件夹即清空选择：批量移动/删除的作用范围必须与可见行一致（v2 R5.3）
+  // 切换文件夹或改变筛选即清空选择：批量移动/删除的作用范围必须与可见行一致（v2 R5.3）
   useEffect(() => {
     store.getState().clearSelection();
     lastClicked.current = null;
-  }, [folderId]);
+  }, [folderId, filter, status, recursive]);
 
   const rows = useMemo(() => {
     const source = recursive
@@ -134,6 +134,9 @@ export function BookmarksView({
 
   const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
   const allSelected = rows.length > 0 && rows.every((row) => selected.has(row.id));
+  // 健康复检会让可见行收缩而选择集不变：批量操作一律以可见行为准，
+  // 否则横幅写「已选 N 项」却只删掉可见的几条，移动又搬走全部隐藏项
+  const selectedRows = useMemo(() => rows.filter((row) => selected.has(row.id)), [rows, selected]);
 
   // 鼠标点击与键盘 Space 都会合成 change 事件，统一由此处理；shiftKey 用于范围选择
   const clickRow = (bookmark: FlatBookmark, shiftKey = false) => {
@@ -158,13 +161,21 @@ export function BookmarksView({
     );
   };
 
+  // 目标文件夹可能在上次移动后被删除：打开时校验，失效则回退书签栏
+  const openMoveDialog = () => {
+    if (!folders.some((folder) => folder.id === moveTarget)) setMoveTarget('1');
+    setMoveOpen(true);
+  };
+
   const moveSelected = async () => {
-    const ids = [...selected];
+    const ids = selectedRows.map((row) => row.id);
+    if (!ids.length) return;
     setMoveOpen(false);
-    await store.getState().mutate(`已移动 ${ids.length} 项`, async () => {
+    const ok = await store.getState().mutate(`已移动 ${ids.length} 项`, async () => {
       for (const id of ids) await bookmarkService.move(id, { parentId: moveTarget });
     });
-    store.getState().clearSelection();
+    // 失败时保留选择集，用户不必重新勾选就能重试
+    if (ok) store.getState().clearSelection();
   };
 
   const dropOnFolder = (dragId: string, targetId: string) => {
@@ -176,9 +187,14 @@ export function BookmarksView({
   const dropOnRow = (dragId: string, target: FlatBookmark) => {
     if (dragId === target.id) return;
     void store.getState().mutate('已调整位置', async () => {
-      const siblings = (findNode(tree, target.parentId)?.children ?? []).filter((node) => node.url);
+      // 下标必须在全部兄弟（含子文件夹）中取，只数书签会越过前面的文件夹
+      const siblings = findNode(tree, target.parentId)?.children ?? [];
       const position = siblings.findIndex((node) => node.id === target.id);
-      await bookmarkService.move(dragId, { parentId: target.parentId, index: Math.max(0, position) });
+      // 后端按「先摘除再插入」解释 index：同父且拖拽项原本在目标之前时要减 1，
+      // 否则会落到目标之后，与行顶部的插入指示线相反
+      const from = siblings.findIndex((node) => node.id === dragId);
+      const index = from >= 0 && from < position ? position - 1 : position;
+      await bookmarkService.move(dragId, { parentId: target.parentId, index: Math.max(0, index) });
     });
   };
 
@@ -212,7 +228,17 @@ export function BookmarksView({
             message: '文件夹已移入回收站',
             tone: 'warning',
             undo: () => {
-              void restoreBatch(batch.id).then(() => store.getState().refresh());
+              void (async () => {
+                try {
+                  await restoreBatch(batch.id);
+                  await store.getState().refresh();
+                } catch (error) {
+                  store.getState().pushToast({
+                    message: error instanceof Error ? error.message : '恢复失败',
+                    tone: 'danger',
+                  });
+                }
+              })();
             },
           });
         } catch (error) {
@@ -333,17 +359,17 @@ export function BookmarksView({
           </button>
         </div>
 
-        {selected.size > 0 && (
+        {selectedRows.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2" style={{ borderColor: 'var(--accent)', background: 'color-mix(in srgb, var(--accent) 10%, transparent)' }}>
-            <span className="mono text-[12px] font-bold text-accent">已选 {selected.size} 项</span>
-            <button type="button" className="btn btn-sm" onClick={() => setMoveOpen(true)}>
+            <span className="mono text-[12px] font-bold text-accent">已选 {selectedRows.length} 项</span>
+            <button type="button" className="btn btn-sm" onClick={openMoveDialog}>
               <FolderInput size={12} aria-hidden="true" />
               移动到…
             </button>
             <button
               type="button"
               className="btn btn-sm btn-danger"
-              onClick={() => deleteBookmarks(rows.filter((row) => selected.has(row.id)))}
+              onClick={() => deleteBookmarks(selectedRows)}
             >
               <Trash2 size={12} aria-hidden="true" />
               删除

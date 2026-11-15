@@ -151,8 +151,29 @@ async function shot(page, name) {
 }
 
 async function noOverflow(page, name) {
-  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  check(`${name} 无横向溢出`, overflow <= 1, `overflow=${overflow}`);
+  const report = await page.evaluate(() => {
+    const horizontal = document.documentElement.scrollWidth - document.documentElement.clientWidth;
+    const clipped = [];
+    for (const el of document.querySelectorAll('*')) {
+      if (el === document.documentElement || el === document.body) continue;
+      const cls = typeof el.className === 'string' ? el.className : '';
+      // 文本行截断（clamp-1/2）是设计意图，不是可达性缺陷
+      if (cls.includes('clamp')) continue;
+      const overflowY = getComputedStyle(el).overflowY;
+      if (overflowY !== 'hidden' && overflowY !== 'clip') continue;
+      if (el.clientHeight <= 0) continue;
+      const delta = el.scrollHeight - el.clientHeight;
+      if (delta > 1) {
+        const id = el.id ? `#${el.id}` : '';
+        const head = cls.split(/\s+/)[0] ?? '';
+        clipped.push(`${el.tagName.toLowerCase()}${id}${head ? `.${head}` : ''} 裁掉 ${delta}px`);
+      }
+    }
+    return { horizontal, clipped: clipped.slice(0, 6) };
+  });
+  check(`${name} 无横向溢出`, report.horizontal <= 1, `overflow=${report.horizontal}`);
+  // overflow:hidden 容器比内容矮＝内容被吞且无法滚动到达，textContent 断言查不出来
+  check(`${name} 无纵向裁切`, report.clipped.length === 0, report.clipped.join(' | '));
 }
 
 try {
@@ -201,17 +222,43 @@ try {
   const themed = await context.newPage();
   await themed.addInitScript(() => {
     localStorage.setItem('sbh:theme', 'light');
+    // 只断言最终 class 会漏掉「light → dark → light」的水合闪烁，这里记录整段序列
+    window.__classLog = [];
+    let last = null;
+    let attached = false;
+    const record = () => {
+      const el = document.documentElement;
+      if (!el || el.className === last) return;
+      last = el.className;
+      window.__classLog.push(el.className);
+    };
+    const tick = () => {
+      record();
+      if (!attached && document.documentElement) {
+        attached = true;
+        new MutationObserver(record).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+      }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
   });
   await themed.goto(hub);
+  await themed.waitForTimeout(1200);
   const bootState = await themed.evaluate(async () => {
     const stored = await chrome.storage.local.get('sbh:settings');
     return {
       cls: document.documentElement.className,
+      classLog: window.__classLog,
       mirror: localStorage.getItem('sbh:theme'),
       storedTheme: stored['sbh:settings']?.theme ?? null,
     };
   });
   check('浅色用户首屏即 light，不闪深色', bootState.cls.includes('light'), JSON.stringify(bootState));
+  check(
+    '首屏主题序列无 dark 中间态（水合不覆盖预设）',
+    bootState.classLog.length > 0 && !bootState.classLog.some((cls) => cls.includes('dark')),
+    JSON.stringify(bootState.classLog),
+  );
   await themed.close();
 
   // ---------- 首页 ----------
@@ -307,8 +354,16 @@ try {
   await searchInput.press('ArrowDown');
   const activeText = await page.locator('.result-row[data-active="true"]').textContent();
   check('方向键切换选中项', Boolean(activeText));
+  const activeDesc = await searchInput.getAttribute('aria-activedescendant');
+  const activeOptionId = await page.locator('.result-row[data-active="true"]').getAttribute('id');
+  check(
+    'aria-activedescendant 指向当前选中项',
+    Boolean(activeDesc) && activeDesc === activeOptionId,
+    `desc=${activeDesc} option=${activeOptionId}`,
+  );
   await searchInput.press('Escape');
   check('Esc 关闭结果面板', !(await page.getByRole('listbox', { name: '搜索结果' }).isVisible().catch(() => false)));
+  check('面板关闭后移除 aria-activedescendant', (await searchInput.getAttribute('aria-activedescendant')) === null);
 
   await searchInput.fill('xiangmu');
   await page.getByRole('listbox', { name: '搜索结果' }).waitFor();
@@ -345,9 +400,27 @@ try {
   await drawer.getByRole('button', { name: '添加书签' }).click();
   await page.getByText('已添加书签').waitFor();
   check('新建书签落库', await page.getByRole('button', { name: '端到端新增', exact: false }).first().isVisible());
+  const focusBack = await page.evaluate(() => ({
+    tag: document.activeElement?.tagName ?? '',
+    text: document.activeElement?.textContent?.trim() ?? '',
+  }));
+  check(
+    '抽屉关闭后焦点归还触发按钮',
+    focusBack.tag === 'BUTTON' && focusBack.text.includes('新建书签'),
+    JSON.stringify(focusBack),
+  );
 
   await page.getByRole('button', { name: '编辑 端到端新增' }).click();
   const editDrawer = page.getByRole('dialog', { name: '端到端新增' });
+  let tabInside = true;
+  for (let i = 0; i < 30; i += 1) {
+    await page.keyboard.press('Tab');
+    if (!(await editDrawer.evaluate((node) => node.contains(document.activeElement)))) {
+      tabInside = false;
+      break;
+    }
+  }
+  check('抽屉内连按 Tab 不越界到背景', tabInside);
   await editDrawer.getByLabel('书签标题').fill('端到端改名');
   await editDrawer.getByLabel('添加标签', { exact: true }).fill('e2e');
   await editDrawer.getByLabel('添加标签', { exact: true }).press('Enter');
@@ -365,6 +438,31 @@ try {
   check('撤销恢复书签', await page.getByRole('button', { name: '编辑 端到端改名' }).isVisible());
   await shot(page, 'options-bookmarks');
   await noOverflow(page, '管理台 1280');
+
+  // ---------- 批量作用域（v3 S7） ----------
+  process.stdout.write('\n[5.5] 批量选择作用域\n');
+  const rowCount = await page.locator('input[aria-label^="选择 "]').count();
+  await page.getByRole('button', { name: /全选/ }).click();
+  const banner = page.getByText(/已选 \d+ 项/);
+  await banner.waitFor();
+  const bannerCount = Number((await banner.textContent()).match(/\d+/)[0]);
+  check('全选后横幅计数等于可见行数', bannerCount === rowCount && rowCount > 1, `banner=${bannerCount} rows=${rowCount}`);
+
+  await page.getByRole('button', { name: '删除', exact: true }).click();
+  // 独立读对话框自身的 aria-label 计数再比对，而不是用横幅计数预置定位器（否则断言恒真）
+  const bulkDialog = page.getByRole('dialog');
+  await bulkDialog.waitFor();
+  const dialogCount = Number(
+    ((await bulkDialog.getAttribute('aria-label')) ?? '').match(/\d+/)?.[0] ?? NaN,
+  );
+  check('批量删除作用域与横幅计数一致', dialogCount === bannerCount, `dialog=${dialogCount} banner=${bannerCount}`);
+  await bulkDialog.getByRole('button', { name: '取消' }).click();
+
+  await page.getByLabel('筛选书签').fill('项目看板');
+  await page.waitForTimeout(250);
+  check('改筛选后选择集归零', !(await banner.isVisible().catch(() => false)));
+  await page.getByLabel('筛选书签').fill('');
+  await page.waitForTimeout(250);
 
   // ---------- 智能清理 ----------
   process.stdout.write('\n[6] 智能清理真实 HTTP 检测\n');
@@ -395,9 +493,40 @@ try {
   check('清理失效链接成功', true);
 
   await page.goto(`${options}#backup`);
-  await page.getByRole('button', { name: '恢复', exact: true }).first().click();
+  const purgeLabel = await page.locator('button[aria-label^="永久删除批次："]').first().getAttribute('aria-label');
+  const batchRowText = (await page.locator('article').first().textContent()) ?? '';
+  const batchName = (purgeLabel ?? '').replace(/^永久删除批次：/, '').replace(/（\d+ 项）$/, '');
+  check('永久删除按钮名可定位到具体批次', batchName.length > 0 && batchRowText.includes(batchName), `label=${purgeLabel}`);
+  await page.getByRole('button', { name: /^恢复批次/ }).first().click();
   await page.getByText(/已恢复 1 项/).waitFor();
   check('回收站恢复成功', true);
+
+  // ---------- 清缓存范围与状态同步（v3 S9） ----------
+  process.stdout.write('\n[6.5] 清缓存范围与状态同步\n');
+  // 全程走侧边栏导航（同文档切换），确保 useHealth 的内存状态不被整页重载掩盖
+  await page.getByRole('button', { name: '书签管理', exact: true }).click();
+  await page.getByLabel('链接状态筛选').selectOption('issue');
+  await page.waitForTimeout(300);
+  const issueBefore = await page.locator('input[aria-label^="选择 "]').count();
+  check('清缓存前「有问题」筛选命中行', issueBefore > 0, `rows=${issueBefore}`);
+
+  await page.getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('button', { name: /清除检测缓存/ }).click();
+  const cacheDialog = page.getByRole('dialog', { name: '清除检测缓存' });
+  await cacheDialog.waitFor();
+  const cacheDesc = (await cacheDialog.textContent()) ?? '';
+  check('清缓存文案说明历史报告一并删除', cacheDesc.includes('报告'), cacheDesc);
+  await cacheDialog.getByRole('button', { name: '清除缓存' }).click();
+  await page.getByText('检测缓存已清除').waitFor();
+
+  await page.getByRole('button', { name: '书签管理', exact: true }).click();
+  await page.getByLabel('链接状态筛选').selectOption('issue');
+  await page.waitForTimeout(300);
+  const issueAfter = await page.locator('input[aria-label^="选择 "]').count();
+  check('清缓存后健康状态同步归零', issueAfter === 0, `before=${issueBefore} after=${issueAfter}`);
+
+  await page.getByRole('button', { name: '智能清理', exact: true }).click();
+  check('历史报告随缓存一并清空', await page.getByLabel('清空历史报告').isDisabled());
 
   // ---------- 弹窗 ----------
   process.stdout.write('\n[7] 弹窗 360x560\n');
@@ -417,8 +546,61 @@ try {
 
   await popupPage.getByRole('combobox', { name: '全局搜索' }).fill('项目');
   await popupPage.getByRole('listbox', { name: '搜索结果' }).waitFor();
-  check('弹窗搜索命中', (await popupPage.getByRole('option').first().textContent()).includes('项目看板'));
+  const firstOption = popupPage.getByRole('option').first();
+  check('弹窗搜索命中', (await firstOption.textContent()).includes('项目看板'));
+  // textContent 读得到 ≠ 用户点得到：补可见性与中心点命中测试
+  check(
+    '弹窗首条结果可见且可命中',
+    (await firstOption.isVisible()) &&
+      (await firstOption.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+        return box.height > 0 && (node === hit || node.contains(hit));
+      })),
+  );
   await noOverflow(popupPage, '弹窗 360');
+
+  // 纵向可达性：被裁切的元素 textContent 照样读得到，必须用命中测试断言。
+  // 注意：Playwright 无法打开真正的工具栏弹窗，用新标签页打开 popup.html 会命中
+  // isTabContext() → tab 形态，弹窗形态的 CSS 根本不会生效。这里显式落回 popup
+  // 形态并把视口压到 360x600，等价复现工具栏弹窗的高度约束。
+  await popupPage.setViewportSize({ width: 360, height: 600 });
+  await popupPage.evaluate(() => {
+    document.documentElement.dataset.sbhLayout = 'popup';
+  });
+  await popupPage.getByRole('combobox', { name: '全局搜索' }).fill('127.0.0.1');
+  await popupPage.getByRole('listbox', { name: '搜索结果' }).waitFor();
+  const popupReach = await popupPage.evaluate(() => {
+    const body = document.body;
+    const panel = document.getElementById('sbh-results');
+    const options = panel ? [...panel.querySelectorAll('[role="option"]')] : [];
+    const last = options[options.length - 1];
+    // footer 用语义标签定位：位置索引会随 App 结构漂移，缺失时还恒真
+    const footer = document.querySelector('footer');
+    const hitInside = (node) => {
+      if (!node) return false;
+      const box = node.getBoundingClientRect();
+      const el = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      return !!node.contains(el) || node === el;
+    };
+    return {
+      layout: document.documentElement.dataset.sbhLayout,
+      optionCount: options.length,
+      lastOptionReachable: hitInside(last),
+      footerFound: !!footer,
+      footerBottom: footer ? Math.round(footer.getBoundingClientRect().bottom) : -1,
+      bodyBottom: Math.round(body.getBoundingClientRect().bottom),
+      bodyClipped: body.scrollHeight > body.clientHeight + 1,
+    };
+  });
+  check('弹窗末条搜索结果可点击（未被裁切）', popupReach.lastOptionReachable, JSON.stringify(popupReach));
+  check(
+    '弹窗页脚存在且在窗口内',
+    popupReach.footerFound && popupReach.footerBottom <= popupReach.bodyBottom + 1,
+    JSON.stringify(popupReach),
+  );
+  check('弹窗内容不靠 body 裁切隐藏', !popupReach.bodyClipped, JSON.stringify(popupReach));
+
   await shot(popupPage, 'popup-360');
   await popupPage.close();
 

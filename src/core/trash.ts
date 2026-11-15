@@ -114,17 +114,11 @@ async function ensureParent(
   let parentId = '2';
   let titles = node.parentTitles;
 
-  const findByTitle = (nodes: BookmarkNode[], title: string): BookmarkNode | undefined => {
-    for (const candidate of nodes) {
-      if (!candidate.url && candidate.title === title) return candidate;
-      const found = candidate.children ? findByTitle(candidate.children, title) : undefined;
-      if (found) return found;
-    }
-    return undefined;
-  };
-
   if (titles.length) {
-    const anchor = findByTitle(treeRef.current, titles[0]);
+    // 只在根的直接子文件夹里找锚点：全树 DFS 会先命中深层同名用户文件夹，
+    // 把「其他书签」下的内容恢复进书签栏里某个恰好同名的文件夹
+    const rootChildren = findNode(treeRef.current, ROOT_ID)?.children ?? treeRef.current;
+    const anchor = rootChildren.find((child) => !child.url && child.title === titles[0]);
     if (anchor) {
       parentId = anchor.id;
       titles = titles.slice(1);
@@ -172,7 +166,7 @@ async function recreate(
   return total;
 }
 
-export async function restoreBatch(
+async function runRestoreBatch(
   batchId: string,
 ): Promise<{ restored: number; fallback: number }> {
   const batch = await cache.get<TrashBatch>(CACHE_PREFIX.trash + batchId);
@@ -199,6 +193,21 @@ export async function restoreBatch(
 
   await cache.del(CACHE_PREFIX.trash + batchId);
   return { restored, fallback: fallbackCounter.value };
+}
+
+// 同一批次的并发恢复共享一次执行：批次删除发生在最后，两个调用方都会读到它并各恢复一份
+const restoring = new Map<string, Promise<{ restored: number; fallback: number }>>();
+
+export function restoreBatch(
+  batchId: string,
+): Promise<{ restored: number; fallback: number }> {
+  const inFlight = restoring.get(batchId);
+  if (inFlight) return inFlight;
+  const task = runRestoreBatch(batchId).finally(() => {
+    restoring.delete(batchId);
+  });
+  restoring.set(batchId, task);
+  return task;
 }
 
 export async function purgeBatch(batchId: string): Promise<void> {

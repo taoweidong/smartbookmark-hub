@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { bookmarkService, findNode } from './bookmarks';
+import { toJsonBackup, toNetscapeHtml } from './exportHtml';
 import { importHtml, parseJsonBackup, parseNetscapeHtml } from './importHtml';
+import type { BookmarkNode } from './types';
 
 describe('parseNetscapeHtml 结构解析', () => {
   it('解析多层嵌套并为文件夹子节点编排 index', () => {
@@ -32,20 +34,22 @@ describe('parseNetscapeHtml 结构解析', () => {
     expect(parsed.tree[1].title).toBe('顶层页');
   });
 
-  it('丢弃非 http/https 协议与空 href 的链接', () => {
+  it('保留非可执行 scheme 的绝对链接，丢弃可执行 scheme、相对路径与空 href', () => {
     const html = `<DL><p>
       <DT><A HREF="ftp://files.example.com/">FTP</A>
       <DT><A HREF="javascript:void(0)">脚本</A>
       <DT><A HREF="chrome://settings/">内部页</A>
+      <DT><A HREF="file:///C:/a.txt">本地文件</A>
       <DT><A HREF="">空链接</A>
       <DT><A HREF="/relative/path">相对路径</A>
-      <DT><A HREF="http://legacy.example.com/">HTTP 保留</A>
       <DT><A HREF="https://secure.example.com/">HTTPS 保留</A>
     </DL><p>`;
     const parsed = parseNetscapeHtml(html);
-    expect(parsed.bookmarks).toBe(2);
+    expect(parsed.bookmarks).toBe(4);
     expect(parsed.tree.map((node) => node.url)).toEqual([
-      'http://legacy.example.com/',
+      'ftp://files.example.com/',
+      'chrome://settings/',
+      'file:///C:/a.txt',
       'https://secure.example.com/',
     ]);
   });
@@ -138,7 +142,7 @@ describe('importHtml 入库', () => {
 
   it('仅含非法协议链接时同样 reject', async () => {
     const html = '<DL><p><DT><A HREF="javascript:alert(1)">恶意</A></DL><p>';
-    await expect(importHtml(html, '非法根')).rejects.toThrow('仅接受 http/https 链接');
+    await expect(importHtml(html, '非法根')).rejects.toThrow('仅接受非可执行 scheme 的绝对链接');
   });
 });
 
@@ -218,5 +222,67 @@ describe('JSON 节点逐项校验（v2 R4.5）', () => {
     expect(parsed.tree).toHaveLength(1);
     expect(parsed.tree[0].children).toHaveLength(1);
     expect(parsed.tags).toEqual({ b: ['t'] });
+  });
+});
+
+describe('导出与导入的 scheme 契约对齐（v3 S10）', () => {
+  it('含 chrome:// 与 file:// 的树经 JSON 备份往返后原样恢复', () => {
+    const tree: BookmarkNode[] = [
+      {
+        id: 'f',
+        title: '本地与内置',
+        children: [
+          { id: 'c1', title: '设置页', url: 'chrome://settings/' },
+          { id: 'c2', title: '本地文件', url: 'file:///C:/a.txt' },
+          { id: 'c3', title: '普通页', url: 'https://ok.example.com/' },
+        ],
+      },
+    ];
+    const parsed = parseJsonBackup(toJsonBackup(tree, { c1: ['内置'] }));
+    expect(parsed.tree).toEqual(tree);
+    expect(parsed.tags).toEqual({ c1: ['内置'] });
+  });
+
+  it('可执行 scheme 仍被整体拒绝，不因放宽白名单而漏网', () => {
+    for (const url of [
+      'javascript:alert(1)',
+      'JaVaScRiPt:alert(1)',
+      '  javascript:alert(1)',
+      // URL 解析器在任意位置剔除 \t\n\r，`java\tscript:` 等价于 `javascript:`
+      'java\tscript:alert(1)',
+      'ja\nvascript:alert(1)',
+      'da\tta:text/html,<script>',
+      'data\t:text/html,<script>',
+      'data:text/html,<script>',
+      'vbscript:msgbox(1)',
+    ]) {
+      expect(() => parseJsonBackup(toJsonBackup([{ id: 'x', title: '危险', url }]))).toThrow(
+        '备份文件节点数据损坏',
+      );
+    }
+  });
+
+  it('含 chrome:// 与 file:// 的树经 HTML 备份往返后原样恢复', async () => {
+    const tree: BookmarkNode[] = [
+      {
+        id: 'f',
+        title: '本地与内置',
+        children: [
+          { id: 'c1', title: '设置页', url: 'chrome://settings/' },
+          { id: 'c2', title: '本地文件', url: 'file:///C:/a.txt' },
+          { id: 'c3', title: '普通页', url: 'https://ok.example.com/' },
+        ],
+      },
+    ];
+    await importHtml(toNetscapeHtml(tree), 'HTML 往返');
+    const actual = await bookmarkService.getTree();
+    const root = findNode(actual, '1')!.children!.find((node) => node.title === 'HTML 往返')!;
+    const folderNode = root.children![0];
+    expect(folderNode.title).toBe('本地与内置');
+    expect(folderNode.children?.map((node) => node.url)).toEqual([
+      'chrome://settings/',
+      'file:///C:/a.txt',
+      'https://ok.example.com/',
+    ]);
   });
 });

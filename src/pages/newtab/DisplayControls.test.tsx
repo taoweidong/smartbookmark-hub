@@ -150,7 +150,37 @@ describe('DisplayControls', () => {
 
     await change(screen.getByLabelText('背景样式'), 'aurora');
     await waitFor(() => expect(dashboard().background.type).toBe('aurora'));
+    expect(dashboard().background.value).not.toBe(BACKGROUND_ASSET_KEY);
     expect(screen.queryByRole('button', { name: '更换背景图片' })).not.toBeInTheDocument();
+  });
+
+  it('从自定义图片切到纯色时不继承图片资源键', async () => {
+    await seed({ background: { type: 'image', value: BACKGROUND_ASSET_KEY, revision: 1 } });
+    renderControls();
+
+    await change(screen.getByLabelText('背景样式'), 'solid');
+
+    await waitFor(() => expect(dashboard().background.type).toBe('solid'));
+    expect(dashboard().background.value).toMatch(/^#[0-9a-f]{6}$/i);
+    expect(screen.getByLabelText('背景颜色')).toHaveValue('#101731');
+  });
+
+  it('纯色 → 极光 → 纯色往返保留用户已选颜色', async () => {
+    await seed({ background: { type: 'solid', value: '#ff8800' } });
+    renderControls();
+
+    await change(screen.getByLabelText('背景样式'), 'aurora');
+    await waitFor(() => expect(dashboard().background.type).toBe('aurora'));
+    await change(screen.getByLabelText('背景样式'), 'solid');
+
+    await waitFor(() => expect(dashboard().background.value).toBe('#ff8800'));
+    expect(screen.getByLabelText('背景颜色')).toHaveValue('#ff8800');
+  });
+
+  it('历史脏数据：纯色类型残留资源键时取色器回退默认色', async () => {
+    await seed({ background: { type: 'solid', value: BACKGROUND_ASSET_KEY } });
+    renderControls();
+    expect(screen.getByLabelText('背景颜色')).toHaveValue('#101731');
   });
 
   it('点击主色按钮写回 accent 并标记选中', async () => {

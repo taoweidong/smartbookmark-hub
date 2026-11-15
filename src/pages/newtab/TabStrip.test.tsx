@@ -136,6 +136,24 @@ describe('TabStrip', () => {
     expect(onRename.mock.calls[0][0]).toMatchObject({ id: 'tab-2', name: '学习' });
   });
 
+  it('铅笔按钮的 Enter 不被页签吞掉（v3 S4）', async () => {
+    renderStrip();
+    const before = store.getState().settings.dashboard.activeTabId;
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('button', { name: '重命名页签 工作' }), { key: 'Enter' });
+    });
+    // jsdom 不实现按钮的原生 Enter 激活，这里断言页签没有抢走按键
+    expect(store.getState().settings.dashboard.activeTabId).toBe(before);
+  });
+
+  it('页签自身聚焦时 Enter 仍然切换（v3 S4 回归护栏）', async () => {
+    renderStrip();
+    await act(async () => {
+      fireEvent.keyDown(screen.getByRole('tab', { name: /学习/ }), { key: 'Enter' });
+    });
+    await waitFor(() => expect(store.getState().settings.dashboard.activeTabId).toBe('tab-2'));
+  });
+
   it('选中页签上的铅笔按钮触发重命名且不切换选中项', async () => {
     const { onRename } = renderStrip();
     await click(screen.getByRole('button', { name: '重命名页签 工作' }));

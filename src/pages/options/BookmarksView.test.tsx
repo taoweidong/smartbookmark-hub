@@ -1,13 +1,16 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { getBackend } from '@/core/backend';
+import { getBackend, setBackend } from '@/core/backend';
 import type { LinkHealth } from '@/core/types';
 import { store } from '@/core/store';
-import { collectFolders, flattenTree } from '@/core/bookmarks';
+import { collectFolders, findNode, flattenTree } from '@/core/bookmarks';
+import { createDemoBackend } from '@/core/demoBackend';
 import { defaultSettings } from '@/core/settings';
+import { purgeAll } from '@/core/trash';
 import type { EditorTarget } from '@/ui/components/BookmarkEditor';
 import type { ConfirmRequest } from '@/ui/components/Modal';
+import { DRAG_MIME } from '@/ui/components/TreeView';
 
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: (opts: { count: number; estimateSize: () => number }) => ({
@@ -153,5 +156,351 @@ describe('选择范围一致性（v2 R5.3）', () => {
 
     fireEvent.click(screen.getByRole('treeitem', { name: /工作/ }));
     expect(store.getState().selectedIds).toEqual([]);
+  });
+});
+
+describe('批量作用域与移动目标（v3 S7）', () => {
+  function backendTree() {
+    return [
+      {
+        id: '0',
+        title: '根',
+        children: [
+          {
+            id: '1',
+            title: '书签栏',
+            children: [
+              {
+                id: 'f1',
+                title: '工作',
+                parentId: '1',
+                children: [
+                  { id: 'f-sub', title: '子目录', parentId: 'f1', children: [] },
+                  { id: 'b1', title: '项目看板', url: 'https://kanban.example.com/', parentId: 'f1', dateAdded: 1700000001000 },
+                  { id: 'b2', title: '已下线文档', url: 'https://gone.example.com/', parentId: 'f1', dateAdded: 1700000002000 },
+                ],
+              },
+              { id: 'f2', title: '归档', parentId: '1', children: [] },
+            ],
+          },
+        ],
+      },
+    ];
+  }
+
+  async function setup() {
+    setBackend(createDemoBackend(backendTree()));
+    await store.getState().init();
+    const requestConfirm = vi.fn<(request: ConfirmRequest) => void>();
+    const view = render(<BookmarksView health={new Map()} onEdit={() => {}} requestConfirm={requestConfirm} />);
+    await waitFor(() => expect(screen.getByText('项目看板')).toBeInTheDocument());
+    return { requestConfirm, view };
+  }
+
+  const rowOf = (title: string) => screen.getByLabelText(`选择 ${title}`).parentElement!;
+  const selectAll = () => fireEvent.click(screen.getByRole('button', { name: /全选/ }));
+
+  it('改关键词筛选后选择集立即失效', async () => {
+    await setup();
+    selectAll();
+    expect(store.getState().selectedIds).toEqual(['b1', 'b2']);
+
+    fireEvent.change(screen.getByLabelText('筛选书签'), { target: { value: '看板' } });
+
+    await waitFor(() => expect(store.getState().selectedIds).toEqual([]));
+    expect(screen.queryByText(/已选 \d+ 项/)).not.toBeInTheDocument();
+  });
+
+  it('改状态筛选与递归开关后选择集同样失效', async () => {
+    await setup();
+    selectAll();
+    fireEvent.change(screen.getByLabelText('链接状态筛选'), { target: { value: 'dead' } });
+    await waitFor(() => expect(store.getState().selectedIds).toEqual([]));
+
+    selectAll();
+    fireEvent.click(screen.getByRole('button', { name: '含子文件夹' }));
+    await waitFor(() => expect(store.getState().selectedIds).toEqual([]));
+  });
+
+  it('健康数据刷新使行减少时，横幅与批量操作都只作用于可见行', async () => {
+    setBackend(createDemoBackend(backendTree()));
+    await store.getState().init();
+    const dead: LinkHealth = { canonicalUrl: 'https://gone.example.com/', status: 'dead', httpStatus: 404, checkedAt: Date.now() };
+    const both = new Map<string, LinkHealth>([
+      ['https://kanban.example.com/', { canonicalUrl: 'https://kanban.example.com/', status: 'dead', httpStatus: 404, checkedAt: Date.now() }],
+      ['https://gone.example.com/', dead],
+    ]);
+    const requestConfirm = vi.fn<(request: ConfirmRequest) => void>();
+    const { rerender } = render(<BookmarksView health={both} onEdit={() => {}} requestConfirm={requestConfirm} />);
+    await waitFor(() => expect(screen.getByText('项目看板')).toBeInTheDocument());
+    fireEvent.change(screen.getByLabelText('链接状态筛选'), { target: { value: 'dead' } });
+    selectAll();
+    expect(store.getState().selectedIds).toEqual(['b1', 'b2']);
+
+    // 复检后 b1 恢复健康：它不再是可见行，但选择集里还留着
+    rerender(<BookmarksView health={new Map([['https://gone.example.com/', dead]])} onEdit={() => {}} requestConfirm={requestConfirm} />);
+
+    await waitFor(() => expect(screen.getByText('已选 1 项')).toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(requestConfirm.mock.calls.at(-1)![0].title).toBe('删除 1 项');
+    expect(requestConfirm.mock.calls.at(-1)![0].items![0].title).toBe('已下线文档');
+  });
+
+  it('移动与删除作用于同一集合', async () => {
+    const { requestConfirm } = await setup();
+    fireEvent.click(screen.getByLabelText('选择 项目看板'));
+
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
+    expect(requestConfirm.mock.calls.at(-1)![0].title).toBe('删除 1 项');
+
+    const move = vi.spyOn(getBackend(), 'move');
+    fireEvent.click(screen.getByRole('button', { name: /移动到…/ }));
+    fireEvent.change(screen.getByLabelText('目标文件夹'), { target: { value: 'f2' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '移动' }));
+    });
+
+    await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
+    expect(move.mock.calls[0][0]).toBe('b1');
+    expect(move.mock.calls[0][1]).toMatchObject({ parentId: 'f2' });
+  });
+
+  it('目标文件夹被删后重开移动框回退到有效文件夹', async () => {
+    await setup();
+    fireEvent.click(screen.getByLabelText('选择 项目看板'));
+    fireEvent.click(screen.getByRole('button', { name: /移动到…/ }));
+    fireEvent.change(screen.getByLabelText('目标文件夹'), { target: { value: 'f2' } });
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+
+    await act(async () => {
+      await getBackend().removeTree('f2');
+      await store.getState().refresh();
+    });
+
+    const move = vi.spyOn(getBackend(), 'move');
+    fireEvent.click(screen.getByRole('button', { name: /移动到…/ }));
+    const select = screen.getByLabelText('目标文件夹') as HTMLSelectElement;
+    expect([...select.options].some((option) => option.value === select.value)).toBe(true);
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '移动' }));
+    });
+
+    await waitFor(() => expect(move).toHaveBeenCalledTimes(1));
+    expect(move.mock.calls[0][1]).toMatchObject({ parentId: '1' });
+    expect(store.getState().toasts.at(-1)?.tone).toBe('success');
+  });
+
+  it('移动失败时保留选择集并提示错误', async () => {
+    await setup();
+    fireEvent.click(screen.getByLabelText('选择 项目看板'));
+    vi.spyOn(getBackend(), 'move').mockRejectedValue(new Error('目标文件夹不存在'));
+
+    fireEvent.click(screen.getByRole('button', { name: /移动到…/ }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '移动' }));
+    });
+
+    await waitFor(() => expect(store.getState().toasts.at(-1)?.tone).toBe('danger'));
+    expect(store.getState().selectedIds).toEqual(['b1']);
+    expect(screen.getByText('已选 1 项')).toBeInTheDocument();
+  });
+
+  it('拖拽到含子文件夹的行时按真实兄弟下标插入', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('treeitem', { name: /工作/ }));
+    await waitFor(() => expect(screen.getByLabelText('选择 项目看板')).toBeInTheDocument());
+
+    const dataTransfer = { types: [DRAG_MIME], getData: () => 'b2', setData: () => {}, effectAllowed: 'move' };
+    await act(async () => {
+      fireEvent.drop(rowOf('项目看板'), { dataTransfer });
+    });
+
+    await waitFor(() => expect(store.getState().toasts.at(-1)?.message).toBe('已调整位置'));
+    const children = findNode(store.getState().tree, 'f1')!.children!.map((node) => node.id);
+    expect(children).toEqual(['f-sub', 'b2', 'b1']);
+  });
+
+  it('同父拖拽到后面的行时不越过目标行', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('treeitem', { name: /工作/ }));
+    await waitFor(() => expect(screen.getByLabelText('选择 项目看板')).toBeInTheDocument());
+
+    const dataTransfer = { types: [DRAG_MIME], getData: () => 'b1', setData: () => {}, effectAllowed: 'move' };
+    await act(async () => {
+      fireEvent.drop(rowOf('已下线文档'), { dataTransfer });
+    });
+
+    await waitFor(() => expect(store.getState().toasts.at(-1)?.message).toBe('已调整位置'));
+    expect(findNode(store.getState().tree, 'f1')!.children!.map((node) => node.id)).toEqual(['f-sub', 'b1', 'b2']);
+  });
+});
+
+describe('文件夹撤销失败的可见性（v3 S11）', () => {
+  it('批次已被清空时点撤销弹出 danger 提示，而不是 unhandled rejection', async () => {
+    setBackend(
+      createDemoBackend([
+        {
+          id: '0',
+          title: '根',
+          children: [
+            {
+              id: '1',
+              title: '书签栏',
+              parentId: '0',
+              children: [
+                {
+                  id: 'f1',
+                  title: '工作',
+                  parentId: '1',
+                  children: [
+                    { id: 'b1', title: '项目看板', url: 'https://kanban.example.com/', parentId: 'f1', dateAdded: 1700000001000 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+    await store.getState().init();
+    const requestConfirm = vi.fn<(request: ConfirmRequest) => void>();
+    render(<BookmarksView health={new Map()} onEdit={() => {}} requestConfirm={requestConfirm} />);
+    await waitFor(() => expect(screen.getByText('项目看板')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByRole('treeitem', { name: /工作/ }));
+    fireEvent.click(screen.getByRole('button', { name: '删除文件夹' }));
+    expect(requestConfirm).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      await requestConfirm.mock.calls[0][0].onConfirm();
+    });
+
+    const toast = store.getState().toasts.find((item) => item.message === '文件夹已移入回收站');
+    expect(toast?.undo).toBeTypeOf('function');
+
+    await purgeAll();
+    await act(async () => {
+      toast!.undo!();
+    });
+
+    await waitFor(() =>
+      expect(
+        store.getState().toasts.some((item) => item.tone === 'danger' && item.message === '回收站中找不到该批次'),
+      ).toBe(true),
+    );
+  });
+});
+
+describe('文件夹对话框与拖拽入夹（v3 S12）', () => {
+  async function setup() {
+    setBackend(
+      createDemoBackend([
+        {
+          id: '0',
+          title: '根',
+          children: [
+            {
+              id: '1',
+              title: '书签栏',
+              children: [
+                {
+                  id: 'f1',
+                  title: '工作',
+                  parentId: '1',
+                  children: [
+                    { id: 'b1', title: '项目看板', url: 'https://kanban.example.com/', parentId: 'f1', dateAdded: 1700000001000 },
+                  ],
+                },
+                { id: 'f2', title: '归档', parentId: '1', children: [] },
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+    await store.getState().init();
+    const requestConfirm = vi.fn<(request: ConfirmRequest) => void>();
+    render(<BookmarksView health={new Map()} onEdit={() => {}} requestConfirm={requestConfirm} />);
+    await waitFor(() => expect(screen.getByRole('treeitem', { name: /工作/ })).toBeInTheDocument());
+    return requestConfirm;
+  }
+
+  function messages(): string[] {
+    return store.getState().toasts.map((toast) => toast.message);
+  }
+
+  it('重命名对话框预填当前名，保存后树与后端同步', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('treeitem', { name: /工作/ }));
+    fireEvent.click(screen.getByRole('button', { name: /重命名/ }));
+
+    const input = await screen.findByLabelText('文件夹名称');
+    expect(input).toHaveValue('工作');
+    expect(screen.getByRole('dialog', { name: '重命名文件夹' })).toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: '事业' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(messages()).toContain('已重命名'));
+    expect(findNode(store.getState().tree, 'f1')?.title).toBe('事业');
+    expect(screen.queryByRole('dialog', { name: '重命名文件夹' })).not.toBeInTheDocument();
+  });
+
+  it('文件夹名按 Enter 直接提交，空白名时保存禁用', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('button', { name: '新建文件夹' }));
+    const input = await screen.findByLabelText('文件夹名称');
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
+
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(screen.getByRole('button', { name: '保存' })).toBeDisabled();
+
+    fireEvent.change(input, { target: { value: '回车新建' } });
+    expect(screen.getByRole('button', { name: '保存' })).toBeEnabled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(messages()).toContain('已新建文件夹'));
+    expect(store.getState().flat.some((item) => item.folderPath.includes('回车新建'))).toBe(false);
+    expect(collectFolders(store.getState().tree).some((folder) => folder.title === '回车新建')).toBe(true);
+  });
+
+  it('新建文件夹失败时透出错误且不留下半成品提示', async () => {
+    await setup();
+    vi.spyOn(getBackend(), 'create').mockRejectedValue(new Error('书签栏只读'));
+    fireEvent.click(screen.getByRole('button', { name: '新建文件夹' }));
+    const input = await screen.findByLabelText('文件夹名称');
+    fireEvent.change(input, { target: { value: '失败夹' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(messages()).toContain('书签栏只读'));
+    expect(messages()).not.toContain('已新建文件夹');
+    expect(screen.queryByRole('dialog', { name: '新建文件夹' })).not.toBeInTheDocument();
+  });
+
+  it('拖拽书签到左侧文件夹触发移动', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('treeitem', { name: /工作/ }));
+    await waitFor(() => expect(screen.getByLabelText('选择 项目看板')).toBeInTheDocument());
+
+    const dataTransfer = { types: [DRAG_MIME], getData: () => 'b1', setData: () => {}, effectAllowed: 'move' };
+    await act(async () => {
+      fireEvent.drop(screen.getByRole('treeitem', { name: /归档/ }), { dataTransfer });
+    });
+    await waitFor(() => expect(messages()).toContain('已移动'));
+    expect(findNode(store.getState().tree, 'f2')?.children?.map((node) => node.id)).toEqual(['b1']);
+  });
+
+  it('浏览器原生文件夹不可删除，普通文件夹可删除', async () => {
+    const requestConfirm = await setup();
+    // 默认停在书签栏（特殊文件夹）
+    const remove = screen.getByTitle('浏览器原生文件夹不可删除');
+    expect(remove).toBeDisabled();
+    fireEvent.click(remove);
+    expect(requestConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole('treeitem', { name: /工作/ }));
+    const enabled = await screen.findByTitle('删除文件夹');
+    expect(enabled).toBeEnabled();
+    fireEvent.click(enabled);
+    expect(requestConfirm).toHaveBeenCalledTimes(1);
+    expect(requestConfirm.mock.calls[0][0].title).toBe('删除文件夹「工作」');
   });
 });

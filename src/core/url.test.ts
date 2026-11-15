@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { healthKey } from './cache';
 import { canonicalUrl, displayUrl, faviconUrl, hostOf, isHttpUrl, letterAvatar } from './url';
 
 describe('canonicalUrl', () => {
@@ -91,5 +92,34 @@ describe('faviconUrl', () => {
 describe('displayUrl 边界', () => {
   it('非 http(s) 原样返回', () => {
     expect(displayUrl('chrome://extensions/')).toBe('chrome://extensions/');
+  });
+});
+
+describe('路径百分号编码语义（v3 S10）', () => {
+  it('编码的分隔符不与真实分隔符归一化成同一结果', () => {
+    expect(canonicalUrl('https://a.com/%2F')).not.toBe(canonicalUrl('https://a.com/'));
+    expect(canonicalUrl('https://a.com/a%2Fb')).not.toBe(canonicalUrl('https://a.com/a/b'));
+    expect(canonicalUrl('https://a.com/%2F')).toBe('https://a.com/%2F');
+    expect(canonicalUrl('https://a.com/a%2Fb')).toBe('https://a.com/a%2Fb');
+  });
+
+  it('healthKey 随之区分，健康状态不再串读', () => {
+    expect(healthKey('https://a.com/%2F')).not.toBe(healthKey('https://a.com/'));
+    expect(healthKey('https://a.com/a%2Fb')).not.toBe(healthKey('https://a.com/a/b'));
+  });
+
+  it('尾斜杠与空格归一化等既有语义不变', () => {
+    expect(canonicalUrl('https://a.com/a/')).toBe(canonicalUrl('https://a.com/a'));
+    expect(canonicalUrl('https://a.com/')).toBe('https://a.com/');
+    expect(canonicalUrl('https://a.com/a b')).toBe(canonicalUrl('https://a.com/a%20b'));
+    expect(canonicalUrl('https://a.com/中文')).toBe(canonicalUrl('https://a.com/%E4%B8%AD%E6%96%87'));
+  });
+});
+
+describe('host 末尾点（v3 S11）', () => {
+  it('FQDN 末尾点与裸域名视为同一 host', () => {
+    expect(hostOf('https://example.com./a')).toBe('example.com');
+    expect(canonicalUrl('https://example.com./a')).toBe(canonicalUrl('https://example.com/a'));
+    expect(canonicalUrl('https://www.example.com./a', { ignoreWww: true })).toBe('https://example.com/a');
   });
 });

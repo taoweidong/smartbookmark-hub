@@ -78,7 +78,15 @@ export function clamp(value: number, min: number, max: number): number {
 export function yieldToBrowser(): Promise<void> {
   return new Promise((resolve) => {
     const g = globalThis as { requestAnimationFrame?: (cb: () => void) => number };
-    if (typeof g.requestAnimationFrame === 'function') g.requestAnimationFrame(() => resolve());
-    else setTimeout(resolve, 0);
+    if (typeof g.requestAnimationFrame !== 'function') {
+      setTimeout(resolve, 0);
+      return;
+    }
+    // 后台/被遮挡的标签页里 rAF 会暂停：没有超时兜底，buildEntries 永不 resolve，refresh 永久 loading
+    const timer = setTimeout(resolve, 50);
+    g.requestAnimationFrame(() => {
+      clearTimeout(timer);
+      resolve();
+    });
   });
 }

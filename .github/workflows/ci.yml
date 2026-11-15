@@ -26,3 +26,18 @@ jobs:
           name: dist
           path: dist
           retention-days: 7
+      # v3 残留 #3：E2E 接入 CI。npm ci 不带浏览器二进制，需显式安装 Chromium（--with-deps 补系统库）；
+      # 加载扩展要求 headed 模式，用 xvfb 提供虚拟显示。
+      - run: npx playwright install --with-deps chromium
+      - name: Run e2e
+        run: xvfb-run --auto-servernum npm run e2e
+        env:
+          SBH_SKIP_BUILD: '1' # 产物刚由上一步构建，避免重复构建
+      - name: Upload e2e artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-test-results
+          path: test-results
+          retention-days: 7
+          if-no-files-found: ignore

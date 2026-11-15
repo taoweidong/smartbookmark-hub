@@ -4,6 +4,7 @@ import { ChevronRight, Folder, FolderOpen, Bookmark as BookmarkIcon } from 'luci
 import type { BookmarkNode } from '@/core/types';
 import { ROOT_ID, SPECIAL_FOLDER_IDS } from '@/core/constants';
 import { folderHue } from '../folderHue';
+import { isSelfActivation, isSelfTarget } from '../keyboard';
 
 export const DRAG_MIME = 'application/x-sbh-node';
 
@@ -45,7 +46,9 @@ function FolderRow({ node, depth, activeId, expanded, dropId, onToggle, onSelect
         tabIndex={0}
         onClick={() => onSelect(node.id)}
         onKeyDown={(event) => {
-          if (event.key === 'Enter' || event.key === ' ') {
+          // 嵌套控件（展开按钮/复选框）的 keydown 会冒泡上来，来源非自身时不接管
+          if (!isSelfTarget(event)) return;
+          if (isSelfActivation(event)) {
             event.preventDefault();
             onSelect(node.id);
           }

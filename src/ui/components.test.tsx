@@ -8,6 +8,7 @@ import { getBackend } from '@/core/backend';
 import { SearchBox } from './components/SearchBox';
 import { ResultList } from './components/ResultList';
 import { BookmarkCard } from './components/BookmarkCard';
+import { Favicon } from './components/Favicon';
 import { TagEditor } from './components/TagEditor';
 import { FolderPicker } from './components/FolderPicker';
 import { ThemeToggle } from './components/ThemeToggle';
@@ -216,6 +217,28 @@ describe('Modal / ConfirmDialog', () => {
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+
+  it('软删除提示进入回收站', () => {
+    render(
+      <ConfirmDialog request={{ title: '删除 1 项', recoverable: true, onConfirm: vi.fn() }} onClose={vi.fn()} />,
+    );
+    expect(screen.getByText('删除的内容会进入回收站，可随时恢复。')).toBeInTheDocument();
+  });
+
+  it('未声明可恢复的操作绝不提示「可随时恢复」（v3 S2）', () => {
+    render(
+      <ConfirmDialog
+        request={{
+          title: '清空回收站',
+          description: '3 项将被永久移除，无法再恢复。',
+          onConfirm: vi.fn(),
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/可随时恢复/)).not.toBeInTheDocument();
+    expect(screen.getByText('3 项将被永久移除，无法再恢复。')).toBeInTheDocument();
+  });
 });
 
 describe('Feedback 组件', () => {
@@ -263,7 +286,7 @@ describe('ResultList', () => {
       result({ kind: 'history', id: 'h1', title: '知乎热榜', score: 30, matchedOn: '历史 · 标题' }),
       result({ kind: 'web', id: 'web', title: '在默认搜索引擎中搜索“知乎”', score: -1 }),
     ];
-    render(<ResultList results={results} query="知乎" activeIndex={0} onHover={onHover} onPick={onPick} />);
+    render(<ResultList results={results} query="知乎" activeIndex={0} idPrefix="opt" onHover={onHover} onPick={onPick} />);
 
     const headers = screen.getAllByText(/^(收藏夹|历史记录|网页搜索)$/).map((node) => node.textContent);
     expect(headers).toEqual(['收藏夹', '历史记录', '网页搜索']);
@@ -276,12 +299,65 @@ describe('ResultList', () => {
     expect(onHover).toHaveBeenCalledWith(2);
   });
 
-  it('active 项带 data-active 标记', () => {
+  it('active 项带 data-active 标记，每项有唯一 id', () => {
     render(
-      <ResultList results={[result({}), result({ id: 'b2', title: '掘金' })]} query="" activeIndex={1} onHover={() => {}} onPick={() => {}} />,
+      <ResultList results={[result({}), result({ id: 'b2', title: '掘金' })]} query="" activeIndex={1} idPrefix="opt" onHover={() => {}} onPick={() => {}} />,
     );
     const active = document.querySelector('[data-active="true"]');
     expect(active?.textContent).toContain('掘金');
+    const ids = screen.getAllByRole('option').map((node) => node.id);
+    expect(ids).toEqual(['opt-0', 'opt-1']);
+    expect(active?.id).toBe('opt-1');
+  });
+});
+
+describe('Favicon（v3 S12）', () => {
+  function withExtensionRuntime<T>(run: () => T): T {
+    Object.defineProperty(globalThis, 'chrome', {
+      value: { runtime: { id: 'ext-test' } },
+      configurable: true,
+    });
+    try {
+      return run();
+    } finally {
+      delete (globalThis as { chrome?: unknown }).chrome;
+    }
+  }
+
+  // alt="" 让 img 变成 presentation 角色，只能按标签查
+  const img = () => document.querySelector('img');
+
+  it('无扩展 runtime 时回落字母头像', () => {
+    render(<Favicon url="https://www.zhihu.com/" title="知乎" />);
+    expect(screen.getByText('知')).toBeInTheDocument();
+    expect(img()).toBeNull();
+  });
+
+  it('标题为空时用网址作头像种子', () => {
+    render(<Favicon url="https://www.zhihu.com/" title="" />);
+    expect(screen.getByText('H')).toBeInTheDocument();
+  });
+
+  it('扩展环境下按尺寸请求 _favicon：小图 32、大图 64', () => {
+    withExtensionRuntime(() => {
+      const { unmount } = render(<Favicon url="https://www.zhihu.com/" title="知乎" size={20} />);
+      const small = img()?.getAttribute('src') ?? '';
+      expect(small).toContain('size=32');
+      expect(small).toContain(encodeURIComponent('https://www.zhihu.com/'));
+      unmount();
+
+      render(<Favicon url="https://www.zhihu.com/" title="知乎" size={48} />);
+      expect(img()?.getAttribute('src')).toContain('size=64');
+    });
+  });
+
+  it('图片加载失败后回落字母头像', () => {
+    withExtensionRuntime(() => {
+      render(<Favicon url="https://www.zhihu.com/" title="知乎" />);
+      fireEvent.error(img()!);
+      expect(img()).toBeNull();
+      expect(screen.getByText('知')).toBeInTheDocument();
+    });
   });
 });
 
@@ -340,6 +416,32 @@ describe('BookmarkCard', () => {
     render(<BookmarkCard bookmark={bookmark} hue="#f2b33d" onOpen={onOpen} />);
     fireEvent.keyDown(screen.getByLabelText('打开 知乎'), { key: 'Enter' });
     expect(onOpen).toHaveBeenCalledWith(bookmark);
+  });
+
+  it('嵌套控件的键盘激活不被卡片吞掉（v3 S4）', () => {
+    const onOpen = vi.fn();
+    const onEdit = vi.fn();
+    const onSelect = vi.fn();
+    render(
+      <BookmarkCard
+        bookmark={bookmark}
+        hue="#f2b33d"
+        selectable
+        onOpen={onOpen}
+        onEdit={onEdit}
+        onSelect={onSelect}
+      />,
+    );
+
+    fireEvent.keyDown(screen.getByLabelText('编辑 知乎'), { key: 'Enter' });
+    expect(onOpen).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(screen.getByLabelText('选择 知乎'), { key: ' ' });
+    expect(onOpen).not.toHaveBeenCalled();
+
+    // 卡片自身聚焦时行为不变
+    fireEvent.keyDown(screen.getByLabelText('打开 知乎'), { key: ' ' });
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -542,6 +644,12 @@ describe('TreeView', () => {
     expect(screen.getByRole('treeitem', { name: /子目录/ })).toBeInTheDocument();
   });
 
+  it('展开按钮的 Enter 只展开，不选中树项（v3 S4）', () => {
+    const { onSelect } = setup();
+    fireEvent.keyDown(screen.getByRole('button', { name: '展开 工作' }), { key: 'Enter' });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
   it('拖放入文件夹时回调 dragId 与目标 id', () => {
     const { onDropInto } = setup();
     fireEvent.click(screen.getByRole('button', { name: '展开 工作' }));
@@ -674,5 +782,185 @@ describe('弹层栈：Escape 只关最顶层', () => {
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByText('底层内容')).not.toBeInTheDocument();
+  });
+});
+
+describe('无障碍与焦点管理（v3 S8）', () => {
+  function SearchHarness() {
+    const search: SearchController = useSearch();
+    return (
+      <>
+        <SearchBox controller={search} />
+        <output data-testid="open">{String(search.open)}</output>
+      </>
+    );
+  }
+
+  function seedTwo() {
+    store.setState({
+      entries: [
+        entry({}),
+        entry({ id: 'b2', title: '知乎专栏', url: 'https://zhuanlan.zhihu.com/', titleLower: '知乎专栏', urlLower: 'https://zhuanlan.zhihu.com/', canonicalUrl: 'https://zhuanlan.zhihu.com/', host: 'zhuanlan.zhihu.com' }),
+      ],
+    });
+  }
+
+  async function openPanel() {
+    seedTwo();
+    const view = render(<SearchHarness />);
+    const input = screen.getByRole('combobox', { name: '全局搜索' });
+    fireEvent.change(input, { target: { value: '知乎' } });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(screen.getByTestId('open').textContent).toBe('true');
+    return { input, view };
+  }
+
+  it('上下键后 aria-activedescendant 指向当前选中项，关闭后移除', async () => {
+    vi.useFakeTimers();
+    try {
+      const { input } = await openPanel();
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      const first = screen.getByRole('option', { selected: true });
+      expect(first.id).toBeTruthy();
+      expect(input).toHaveAttribute('aria-activedescendant', first.id);
+
+      fireEvent.keyDown(input, { key: 'ArrowDown' });
+      const second = screen.getByRole('option', { selected: true });
+      expect(second.id).not.toBe(first.id);
+      expect(input).toHaveAttribute('aria-activedescendant', second.id);
+      expect(document.getElementById(input.getAttribute('aria-activedescendant')!)).toBe(second);
+
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(input).not.toHaveAttribute('aria-activedescendant');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('面板打开期间重渲染不重复绑定 document mousedown 监听', async () => {
+    vi.useFakeTimers();
+    try {
+      const addSpy = vi.spyOn(document, 'addEventListener');
+      const removeSpy = vi.spyOn(document, 'removeEventListener');
+      const { input, view } = await openPanel();
+      const downCalls = (spy: typeof addSpy) => spy.mock.calls.filter((call) => call[0] === 'mousedown').length;
+      expect(downCalls(addSpy)).toBe(1);
+      expect(downCalls(removeSpy)).toBe(0);
+
+      view.rerender(<SearchHarness />);
+      view.rerender(<SearchHarness />);
+      expect(downCalls(addSpy)).toBe(1);
+      expect(downCalls(removeSpy)).toBe(0);
+
+      // 关闭时仍要正常解绑
+      fireEvent.keyDown(input, { key: 'Escape' });
+      expect(downCalls(removeSpy)).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  function ModalHarness({ open }: { open: boolean }) {
+    return (
+      <>
+        <button type="button">背景按钮</button>
+        <Modal open={open} title="对话框" onClose={() => {}}>
+          <button type="button">内部操作</button>
+        </Modal>
+      </>
+    );
+  }
+
+  it('关闭对话框后焦点归还触发元素', () => {
+    const { rerender } = render(<ModalHarness open={false} />);
+    const trigger = screen.getByRole('button', { name: '背景按钮' });
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    rerender(<ModalHarness open />);
+    expect(document.activeElement).not.toBe(trigger);
+
+    rerender(<ModalHarness open={false} />);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('触发元素已被移除时归还焦点不抛错', () => {
+    // 触发元素放在 React 树外，手动移除才不会干扰 RTL 的卸载清理
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    document.body.append(trigger);
+    try {
+      trigger.focus();
+      const { rerender } = render(<ModalHarness open />);
+      expect(document.activeElement).not.toBe(trigger);
+      trigger.remove();
+      expect(() => rerender(<ModalHarness open={false} />)).not.toThrow();
+    } finally {
+      trigger.remove();
+    }
+  });
+
+  it('抽屉关闭后同样归还焦点，Tab 不越界到背景', () => {
+    function DrawerHarness({ open }: { open: boolean }) {
+      return (
+        <>
+          <button type="button">背景按钮</button>
+          <Drawer open={open} title="详情" onClose={() => {}}>
+            <button type="button">抽屉内操作</button>
+          </Drawer>
+        </>
+      );
+    }
+    const { rerender } = render(<DrawerHarness open={false} />);
+    const trigger = screen.getByRole('button', { name: '背景按钮' });
+    trigger.focus();
+    rerender(<DrawerHarness open />);
+    expect(document.activeElement).not.toBe(trigger);
+
+    const inner = screen.getByRole('button', { name: '抽屉内操作' });
+    const close = screen.getByRole('button', { name: '关闭详情' });
+    inner.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(close);
+
+    // 抽屉打开时焦点落在面板自身，Shift+Tab 也要收敛到面板内最后一项
+    screen.getByRole('dialog', { name: '详情' }).focus();
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(inner);
+
+    rerender(<DrawerHarness open={false} />);
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('Tab 与 Shift+Tab 在对话框内循环，不落到背景', () => {
+    render(
+      <>
+        <button type="button">背景按钮</button>
+        <Modal open title="对话框" onClose={() => {}}>
+          <button type="button">第一个</button>
+          <button type="button">最后一个</button>
+        </Modal>
+      </>,
+    );
+    const close = screen.getByRole('button', { name: '关闭' });
+    const last = screen.getByRole('button', { name: '最后一个' });
+    const background = screen.getByRole('button', { name: '背景按钮' });
+
+    last.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(close);
+
+    close.focus();
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(last);
+
+    // 焦点已在面板内时不干预浏览器的默认 Tab 行为
+    const first = screen.getByRole('button', { name: '第一个' });
+    first.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(first);
+    expect(document.activeElement).not.toBe(background);
   });
 });

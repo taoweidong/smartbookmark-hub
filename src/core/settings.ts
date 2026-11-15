@@ -1,5 +1,5 @@
 import { getBackend } from './backend';
-import { SETTINGS_KEY } from './constants';
+import { DEFAULT_SOLID_COLOR, SETTINGS_KEY } from './constants';
 import type { Settings } from './types';
 
 export const DEFAULT_TAB_ID = 'tab-default';
@@ -67,6 +67,12 @@ export function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
   };
 }
 
+function isFutureVersion(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const version = (raw as { version?: unknown }).version;
+  return typeof version === 'number' && version > SETTINGS_VERSION;
+}
+
 /**
  * 版本迁移入口。
  * - 已是当前版本：原样交给形状防御
@@ -77,7 +83,7 @@ export function migrateSettings(raw: unknown): unknown {
   if (!raw || typeof raw !== 'object') return raw;
   const source = raw as { version?: unknown };
   if (source.version === SETTINGS_VERSION) return raw;
-  if (typeof source.version === 'number' && source.version > SETTINGS_VERSION) return undefined;
+  if (isFutureVersion(raw)) return undefined;
   return { ...source, version: SETTINGS_VERSION };
 }
 
@@ -104,13 +110,19 @@ function normalize(raw: unknown): Settings {
     next.dashboard.activeTabId = next.dashboard.tabs[0].id;
   }
   next.dashboard.viewBarOpen = next.dashboard.viewBarOpen === true;
-  const background = next.dashboard.background as unknown;
+  if (!['light', 'dark', 'system'].includes(next.theme)) next.theme = base.theme;
+  if (!['gilt', 'azure', 'verdant', 'magenta'].includes(next.accent)) next.accent = base.accent;
+  const background = next.dashboard.background as { type?: string; value?: unknown } | null;
   if (
     !background ||
     typeof background !== 'object' ||
-    !['aurora', 'solid', 'image'].includes((background as { type?: string }).type ?? '')
+    !['aurora', 'solid', 'image'].includes(background.type ?? '') ||
+    typeof background.value !== 'string'
   ) {
     next.dashboard.background = base.dashboard.background;
+  } else if (background.type === 'solid' && !/^#[0-9a-f]{6}$/i.test(background.value)) {
+    // 旧版本从图片切纯色时把资源键写进了 value，纯色层会拿到非法 CSS 而完全透明
+    next.dashboard.background = { type: 'solid', value: DEFAULT_SOLID_COLOR };
   }
 
   const tags: Record<string, string[]> = {};
@@ -150,8 +162,11 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
 
 function writeSettings(transform: (current: Settings) => Settings): Promise<Settings> {
   return enqueue(async () => {
-    const current = await loadSettings();
-    const next = transform(current);
+    const raw = await getBackend().storageGet<Settings>(SETTINGS_KEY);
+    // 高版本存储只在内存里给出默认值视图：任何写回都会把新结构降级成旧默认，
+    // 抹掉更新版本写入的用户数据，因此这里直接跳过落盘
+    if (isFutureVersion(raw)) return normalize(raw);
+    const next = transform(normalize(raw));
     await getBackend().storageSet(SETTINGS_KEY, next);
     return next;
   });
@@ -162,7 +177,8 @@ export function saveSettings(patch: SettingsPatch): Promise<Settings> {
 }
 
 export function resetSettings(): Promise<Settings> {
-  return writeSettings(() => defaultSettings());
+  // 标签是用户数据而非偏好，且不入回收站无法撤销：恢复默认只重置偏好
+  return writeSettings((current) => ({ ...defaultSettings(), tags: current.tags }));
 }
 
 export function subscribeSettings(callback: () => void): () => void {

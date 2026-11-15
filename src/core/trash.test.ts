@@ -3,6 +3,7 @@ import { getBackend, setBackend } from './backend';
 import { bookmarkService, findNode, flattenTree } from './bookmarks';
 import { CACHE_PREFIX, cache } from './cache';
 import { createChromeLikeBackend } from '@/test/chromeMock';
+import { createDemoBackend } from './demoBackend';
 import { deleteWithUndo, listTrash, purgeAll, purgeBatch, restoreBatch, snapshotNodes } from './trash';
 import type { BookmarkNode, TrashBatch } from './types';
 
@@ -235,5 +236,71 @@ describe('兜底父文件夹补偿与取树优化（v2 R4.3）', () => {
     await expect(restoreBatch(batch.id)).rejects.toThrow('模拟创建失败');
     const tree = await bookmarkService.getTree();
     expect(JSON.stringify(tree).includes('重建父')).toBe(false);
+  });
+});
+
+describe('并发恢复同一批次（v3 S10）', () => {
+  it('两个并发 restoreBatch 只恢复一份，不产生重复书签', async () => {
+    const created = await bookmarkService.create({
+      parentId: '1',
+      title: '并发恢复',
+      url: 'https://concurrent.example.com/',
+    });
+    const batch = await deleteWithUndo([created.id], '并发批次');
+
+    const results = await Promise.all([restoreBatch(batch.id), restoreBatch(batch.id)]);
+    expect(results.map((result) => result.restored)).toEqual([1, 1]);
+
+    const tree = await bookmarkService.getTree();
+    const copies = flattenTree(tree).filter((item) => item.url === 'https://concurrent.example.com/');
+    expect(copies).toHaveLength(1);
+    expect(await listTrash()).toHaveLength(0);
+  });
+});
+
+describe('恢复锚点不被同名用户文件夹劫持（v3 S11）', () => {
+  it('parentTitles[0] 命中根级特殊文件夹，而不是深层同名用户文件夹', async () => {
+    setBackend(
+      createDemoBackend([
+        {
+          id: '0',
+          title: '',
+          children: [
+            {
+              id: '1',
+              title: '书签栏',
+              parentId: '0',
+              children: [{ id: 'fake', title: '其他书签', parentId: '1', children: [] }],
+            },
+            {
+              id: '2',
+              title: '其他书签',
+              parentId: '0',
+              children: [
+                {
+                  id: 'real',
+                  title: '子目录',
+                  parentId: '2',
+                  children: [
+                    { id: 'b1', title: '待恢复', url: 'https://anchor.example.com/', parentId: 'real' },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+
+    const batch = await deleteWithUndo(['b1'], '锚点批次');
+    expect(batch.nodes[0].parentTitles).toEqual(['其他书签', '子目录']);
+    await getBackend().removeTree('real');
+
+    await restoreBatch(batch.id);
+    const tree = await bookmarkService.getTree();
+    expect(findNode(tree, 'fake')?.children ?? []).toHaveLength(0);
+    const root = findNode(tree, '2')!;
+    expect(root.children?.[0].title).toBe('子目录');
+    expect(root.children?.[0].children?.[0].url).toBe('https://anchor.example.com/');
   });
 });

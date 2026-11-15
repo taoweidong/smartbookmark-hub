@@ -178,7 +178,6 @@ export function findDuplicates(
 
     const keep = members[0];
     const uniqueUrls = new Set(members.map((member) => canonicals[member.index]));
-    const uniqueTitles = new Set(members.map((member) => titles[member.index]));
 
     const reason: DuplicateGroup['reason'] = uniqueUrls.size === 1 ? 'url' : 'title';
     let minSimilarity = 1;
@@ -186,10 +185,13 @@ export function findDuplicates(
       const value = similarityOf(keep.index, member.index);
       if (value < minSimilarity) minSimilarity = value;
     }
+    // 只有 canonical URL 完全一致才是「同一文档」的 100% 证据。跨 host 的同名标题
+    // 很可能只是撞名，封顶 0.9，避免 UI 显示「相似度 100%」诱导用户一键删除
+    const sameHost = new Set(members.map((member) => hosts[member.index])).size === 1;
     const similarity =
-      uniqueUrls.size === 1 || uniqueTitles.size === 1
+      uniqueUrls.size === 1
         ? 1
-        : Math.round(minSimilarity * 100) / 100;
+        : Math.round(Math.min(minSimilarity, sameHost ? 1 : 0.9) * 100) / 100;
 
     groups.push({
       key: reason === 'url' ? canonicals[keep.index] : titles[keep.index],

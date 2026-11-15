@@ -10,6 +10,7 @@ export const PERSIST_EVERY = 25;
 export const MAX_TRASH_BATCHES = 20;
 export const MAX_TRASH_NODES = 2000;
 export const UNDO_WINDOW_MS = 8000;
+export const DEFAULT_SOLID_COLOR = '#101731';
 export const TRACKING_PARAMS = [
   'fbclid',
   'gclid',

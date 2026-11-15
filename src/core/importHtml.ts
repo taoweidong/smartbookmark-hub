@@ -1,5 +1,5 @@
 import { bookmarkService } from './bookmarks';
-import { isHttpUrl } from './url';
+import { isSafeBookmarkUrl } from './url';
 import type { BookmarkNode } from './types';
 
 export interface ParsedImport {
@@ -40,8 +40,16 @@ export function parseNetscapeHtml(html: string): ParsedImport {
       }
 
       if (anchor) {
-        const href = anchor.getAttribute('HREF') ?? '';
-        if (!isHttpUrl(href)) continue;
+        // 与导出侧 isSafeBookmarkUrl 契约对齐（v3 S10）：非可执行 scheme 的绝对链接
+        // 原样放行（chrome://、file:// 等），可执行 scheme、相对路径与空 href 拒绝。
+        // 属性值中可能藏 \t\n\r，先归一化再判断与入库，避免存储层出现解析器等价但字符串不同的 URL。
+        const href = (anchor.getAttribute('HREF') ?? '').replace(/[\t\n\r]/g, '');
+        if (!isSafeBookmarkUrl(href)) continue;
+        try {
+          new URL(href);
+        } catch {
+          continue;
+        }
         bookmarks += 1;
         out.push({
           id: tempId(),
@@ -66,7 +74,7 @@ export async function importHtml(
 ): Promise<{ created: number; folders: number }> {
   const parsed = parseNetscapeHtml(html);
   if (!parsed.bookmarks && !parsed.folders) {
-    throw new Error('文件中没有可导入的书签（仅接受 http/https 链接）');
+    throw new Error('文件中没有可导入的书签（仅接受非可执行 scheme 的绝对链接）');
   }
 
   const root = await bookmarkService.create({ parentId, title: rootName });
@@ -102,7 +110,7 @@ export function parseJsonBackup(text: string): { tree: BookmarkNode[]; tags: Rec
     const candidate = node as { title?: unknown; url?: unknown; children?: unknown };
     if (typeof candidate.title !== 'string') throw new Error('备份文件节点数据损坏');
     if (candidate.url !== undefined) {
-      if (typeof candidate.url !== 'string' || !isHttpUrl(candidate.url)) {
+      if (typeof candidate.url !== 'string' || !isSafeBookmarkUrl(candidate.url)) {
         throw new Error('备份文件节点数据损坏');
       }
     }

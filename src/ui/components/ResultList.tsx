@@ -34,6 +34,7 @@ export function ResultList({
   results,
   query,
   activeIndex,
+  idPrefix,
   compact = false,
   onHover,
   onPick,
@@ -41,6 +42,7 @@ export function ResultList({
   results: SearchResult[];
   query: string;
   activeIndex: number;
+  idPrefix: string;
   compact?: boolean;
   onHover(index: number): void;
   onPick(result: SearchResult): void;
@@ -79,6 +81,7 @@ export function ResultList({
             )}
             <button
               type="button"
+              id={`${idPrefix}-${index}`}
               role="option"
               aria-selected={active}
               data-active={active}

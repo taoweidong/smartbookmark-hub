@@ -24,6 +24,8 @@ export interface AppState {
   searching: boolean;
   selectedIds: string[];
   toasts: Toast[];
+  /** 健康体检缓存被外部清空时自增，useHealth 据此重读 */
+  healthNonce: number;
 }
 
 export interface AppActions {
@@ -35,6 +37,7 @@ export interface AppActions {
   toggleSelected(id: string, additive?: boolean): void;
   selectMany(ids: string[]): void;
   clearSelection(): void;
+  invalidateHealth(): void;
   pushToast(toast: Omit<Toast, 'id' | 'createdAt'>): string;
   dismissToast(id: string): void;
   mutate(label: string, action: () => Promise<void>): Promise<boolean>;
@@ -44,6 +47,7 @@ export type AppStore = AppState & AppActions;
 
 const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+let refreshGeneration = 0;
 let unsubscribeBookmarks: (() => void) | null = null;
 let unsubscribeSettings: (() => void) | null = null;
 
@@ -64,6 +68,7 @@ function initialState(): AppState {
     searching: false,
     selectedIds: [],
     toasts: [],
+    healthNonce: 0,
   };
 }
 
@@ -108,6 +113,7 @@ export const store = createStore<AppStore>()((set, get) => ({
   },
 
   async refresh() {
+    const generation = ++refreshGeneration;
     const first = get().tree.length === 0;
     if (first) set({ loading: true });
     try {
@@ -115,6 +121,8 @@ export const store = createStore<AppStore>()((set, get) => ({
       const flat = flattenTree(tree);
       const folders = collectFolders(tree);
       const entries = await buildEntries(flat, get().settings.tags);
+      // 慢读取返回时可能已有更晚的 refresh 落盘：丢弃过期结果，避免旧树覆盖新树
+      if (generation !== refreshGeneration) return;
       // O(选中) 清洗：Set 替代每选中项一次全量扫描
       const existingIds = new Set<string>([...flat.map((item) => item.id), ...folders.map((folder) => folder.id)]);
       set({
@@ -130,6 +138,7 @@ export const store = createStore<AppStore>()((set, get) => ({
       const query = get().query;
       if (query.trim()) await get().runSearch(query);
     } catch (error) {
+      if (generation !== refreshGeneration) return;
       set({ loading: false, error: error instanceof Error ? error.message : '读取书签失败' });
     }
   },
@@ -196,6 +205,10 @@ export const store = createStore<AppStore>()((set, get) => ({
     set({ selectedIds: [] });
   },
 
+  invalidateHealth() {
+    set({ healthNonce: get().healthNonce + 1 });
+  },
+
   pushToast(toast) {
     const id = uid('toast');
     const entry: Toast = { ...toast, id, createdAt: Date.now() };
@@ -246,6 +259,7 @@ export function teardownStore(): void {
   unsubscribeSettings = null;
   if (refreshTimer) clearTimeout(refreshTimer);
   refreshTimer = null;
+  refreshGeneration = 0;
   for (const timer of toastTimers.values()) clearTimeout(timer);
   toastTimers.clear();
   store.setState({ ...initialState(), loading: false });

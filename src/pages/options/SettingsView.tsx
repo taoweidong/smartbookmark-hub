@@ -206,12 +206,13 @@ export function SettingsView({ requestConfirm }: { requestConfirm(request: Confi
               onClick={() =>
                 requestConfirm({
                   title: '清除检测缓存',
-                  description: '下次检测会重新请求所有链接，书签本身不受影响。',
+                  description: '下次检测会重新请求所有链接，历史扫描报告也会一并删除。书签本身不受影响。',
                   confirmLabel: '清除缓存',
                   async onConfirm() {
                     try {
                       await cache.clear(CACHE_PREFIX.health);
                       await cache.clear(CACHE_PREFIX.report);
+                      store.getState().invalidateHealth();
                       store.getState().pushToast({ message: '检测缓存已清除', tone: 'info' });
                     } catch (error) {
                       store.getState().pushToast({

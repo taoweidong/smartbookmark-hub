@@ -17,8 +17,8 @@
 
   try {
     var mirrored = localStorage.getItem('sbh:theme');
-    if (mirrored === 'light' || mirrored === 'dark') {
-      apply(mirrored);
+    if (mirrored === 'light' || mirrored === 'dark' || mirrored === 'system') {
+      apply(resolve(mirrored));
       return;
     }
   } catch (error) {

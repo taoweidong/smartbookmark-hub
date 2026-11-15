@@ -18,7 +18,7 @@ import { getBackend } from '@/core/backend';
 import { store, useApp } from '@/core/store';
 import { formatDateTime, timeAgo } from '@/core/format';
 import { displayUrl } from '@/core/url';
-import type { ScanReport, Settings } from '@/core/types';
+import type { EmptyFolderRef, ScanReport, Settings } from '@/core/types';
 import { clearReports, listReports, runScan } from '@/core/cleaner/scan';
 import { openWithFeedback } from '@/ui/openWithFeedback';
 import { DebouncedSlider, Switch } from '@/ui/components/Controls';
@@ -56,17 +56,24 @@ export function CleanerView({
         ...request,
         onConfirm: async () => {
           await request.onConfirm();
-          const { flat: currentFlat } = store.getState();
+          const { flat: currentFlat, folders } = store.getState();
           const liveIds = new Set(currentFlat.map((item) => item.id));
+          const liveFolderIds = new Set(folders.map((folder) => folder.id));
           setReport((current) => {
             if (!current) return current;
             const deadLinks = current.deadLinks.filter((item) => liveIds.has(item.bookmark.id));
             const blocked = current.blocked.filter((item) => liveIds.has(item.bookmark.id));
             const errors = current.errors.filter((item) => liveIds.has(item.bookmark.id));
-            const duplicates = current.duplicates
-              .map((group) => ({ ...group, items: group.items.filter((item) => liveIds.has(item.id)) }))
-              .filter((group) => group.items.length >= 2);
-            return { ...current, deadLinks, blocked, errors, duplicates };
+            const emptyFolders = current.emptyFolders.filter((folder) => liveFolderIds.has(folder.id));
+            const duplicates = current.duplicates.flatMap((group) => {
+              const items = group.items.filter((item) => liveIds.has(item.id));
+              if (items.length < 2) return [];
+              // items 按 dateAdded 升序：keepId 被删后由最早存活项接替，
+              // 否则「删除其余 N 条」会把整组删光，预览的保留项也是空标题
+              const keepId = items.some((item) => item.id === group.keepId) ? group.keepId : items[0].id;
+              return [{ ...group, items, keepId }];
+            });
+            return { ...current, deadLinks, blocked, errors, duplicates, emptyFolders };
           });
         },
       });
@@ -76,6 +83,22 @@ export function CleanerView({
 
   const safeDeleteWithPruning = useSafeDelete(requestConfirmPruning);
   const safeDelete = safeDeleteWithPruning;
+
+  // 报告可能来自几小时前的缓存：删除前按当前树复检，避免连带删掉扫描后新增的内容
+  const cleanEmptyFolders = (refs: EmptyFolderRef[]) => {
+    const byId = new Map(store.getState().folders.map((folder) => [folder.id, folder]));
+    const targets = refs.filter((ref) => byId.get(ref.id)?.totalCount === 0);
+    const skipped = refs.length - targets.length;
+    if (skipped > 0) {
+      store.getState().pushToast({ message: `${skipped} 个文件夹已不再为空或已被删除，已跳过`, tone: 'warning' });
+    }
+    if (!targets.length) return;
+    safeDelete(
+      targets.map((folder) => folder.id),
+      targets.map((folder) => ({ title: folder.path.join(' / '), detail: '空文件夹', tone: 'warn' as const })),
+      '清理空文件夹',
+    );
+  };
 
   const [report, setReport] = useState<ScanReport | null>(null);
   const [reports, setReports] = useState<ScanReport[]>([]);
@@ -256,7 +279,16 @@ export function CleanerView({
                   confirmLabel: '清空',
                   danger: true,
                   async onConfirm() {
-                    await clearReports();
+                    // ConfirmDialog 会吞掉异常，失败必须在这里自己 toast，否则用户只看到弹框关闭
+                    try {
+                      await clearReports();
+                    } catch (error) {
+                      store.getState().pushToast({
+                        message: error instanceof Error ? error.message : '清空历史报告失败',
+                        tone: 'danger',
+                      });
+                      return;
+                    }
                     setReports([]);
                     setReport(null);
                   },
@@ -443,13 +475,7 @@ export function CleanerView({
                           <button
                             type="button"
                             className="btn btn-sm btn-danger ml-auto"
-                            onClick={() =>
-                              safeDelete(
-                                report.emptyFolders.map((folder) => folder.id),
-                                report.emptyFolders.map((folder) => ({ title: folder.path.join(' / '), detail: '空文件夹', tone: 'warn' as const })),
-                                '清理空文件夹',
-                              )
-                            }
+                            onClick={() => cleanEmptyFolders(report.emptyFolders)}
                           >
                             <Trash2 size={12} aria-hidden="true" />
                             一键清理
@@ -464,7 +490,7 @@ export function CleanerView({
                                 type="button"
                                 className="icon-btn h-6 w-6 shrink-0 hover:!text-danger"
                                 aria-label={`删除空文件夹 ${folder.title}`}
-                                onClick={() => safeDelete([folder.id], [{ title: folder.path.join(' / '), detail: '空文件夹', tone: 'warn' }], '清理空文件夹')}
+                                onClick={() => cleanEmptyFolders([folder])}
                               >
                                 <Trash2 size={11} aria-hidden="true" />
                               </button>

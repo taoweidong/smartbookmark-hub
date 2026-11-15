@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bookmarkService, flattenTree } from './bookmarks';
 import { buildEntries } from './search';
+import { defaultSettings } from './settings';
 import { getBackend } from './backend';
-import { store } from './store';
+import { activeTab, store, teardownStore } from './store';
 
 async function seedEntries(count = 1): Promise<void> {
   const flat = Array.from({ length: count }, (_, index) => ({
@@ -56,6 +57,39 @@ describe('store.refresh', () => {
     const { tree, flat, totalCount } = store.getState();
     expect(flat).toEqual(flattenTree(tree));
     expect(totalCount).toBe(flat.length);
+  });
+
+  it('慢 refresh 完成后不覆盖更晚发起的 refresh 结果（v3 S10）', async () => {
+    await store.getState().init();
+    const victim = store.getState().flat[0];
+    const staleTree = await bookmarkService.getTree();
+    await bookmarkService.remove(victim.id);
+    const freshTree = await bookmarkService.getTree();
+
+    const backend = getBackend();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    vi.spyOn(backend, 'getTree').mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        await gate;
+        return staleTree;
+      }
+      return freshTree;
+    });
+
+    const slow = store.getState().refresh();
+    const fast = store.getState().refresh();
+    await fast;
+    expect(store.getState().flat.some((item) => item.id === victim.id)).toBe(false);
+
+    release();
+    await slow;
+    expect(store.getState().flat.some((item) => item.id === victim.id)).toBe(false);
+    expect(store.getState().totalCount).toBe(flattenTree(freshTree).length);
   });
 });
 
@@ -168,5 +202,159 @@ describe('store.updateSettings 失败兜底', () => {
 
     expect(store.getState().toasts.some((toast) => toast.message === '写入失败')).toBe(true);
     expect(store.getState().settings.theme).toBe(before);
+  });
+
+  it('非 Error 抛出时回退通用文案', async () => {
+    await store.getState().init();
+    vi.spyOn(getBackend(), 'storageSet').mockRejectedValueOnce('任意故障');
+    await store.getState().updateSettings({ theme: 'light' });
+    expect(store.getState().toasts.some((toast) => toast.message === '设置保存失败')).toBe(true);
+  });
+
+  it('tags 变更触发搜索条目重建', async () => {
+    await store.getState().init();
+    const flat = [
+      { id: 'b1', title: '知乎', url: 'https://zhihu.example.com/', parentId: '1', folderPath: ['书签栏'], dateAdded: 1 },
+    ];
+    store.setState({ flat, entries: await buildEntries(flat, {}) });
+    await store.getState().updateSettings({ tags: { b1: ['工作'] } });
+    expect(store.getState().settings.tags).toEqual({ b1: ['工作'] });
+    const entry = store.getState().entries.find((item) => item.id === 'b1');
+    expect(entry).toBeDefined();
+    expect(entry?.tags).toContain('工作');
+  });
+});
+
+describe('store.init 失败兜底（v3 残留 #2）', () => {
+  beforeEach(() => {
+    teardownStore();
+  });
+
+  it('loadSettings 抛 Error 时记录消息且不向上抛', async () => {
+    vi.spyOn(getBackend(), 'storageGet').mockRejectedValueOnce(new Error('存储损坏'));
+    await store.getState().init();
+    expect(store.getState().error).toBe('存储损坏');
+    expect(store.getState().loading).toBe(false);
+    expect(store.getState().initialized).toBe(true);
+  });
+
+  it('非 Error 抛出时回退「初始化失败」', async () => {
+    vi.spyOn(getBackend(), 'storageGet').mockRejectedValueOnce('任意故障');
+    await store.getState().init();
+    expect(store.getState().error).toBe('初始化失败');
+  });
+});
+
+describe('store.refresh 失败兜底（v3 残留 #2）', () => {
+  beforeEach(() => {
+    teardownStore();
+  });
+
+  it('getTree 抛 Error 时记录消息并关闭 loading', async () => {
+    vi.spyOn(getBackend(), 'getTree').mockRejectedValueOnce(new Error('书签树读取失败'));
+    await store.getState().refresh();
+    expect(store.getState().error).toBe('书签树读取失败');
+    expect(store.getState().loading).toBe(false);
+  });
+
+  it('非 Error 抛出时回退通用文案', async () => {
+    vi.spyOn(getBackend(), 'getTree').mockRejectedValueOnce('任意故障');
+    await store.getState().refresh();
+    expect(store.getState().error).toBe('读取书签失败');
+    expect(store.getState().loading).toBe(false);
+  });
+});
+
+describe('store.toggleSelected 作用域分支（v3 残留 #2）', () => {
+  it('非叠加点击新项替换当前选择', () => {
+    store.setState({ selectedIds: ['a'] });
+    store.getState().toggleSelected('b');
+    expect(store.getState().selectedIds).toEqual(['b']);
+  });
+
+  it('非叠加点击多项中的项时替换为仅该项', () => {
+    store.setState({ selectedIds: ['a', 'b'] });
+    store.getState().toggleSelected('a');
+    expect(store.getState().selectedIds).toEqual(['a']);
+  });
+
+  it('非叠加点击唯一已选项清空选择', () => {
+    store.setState({ selectedIds: ['a'] });
+    store.getState().toggleSelected('a');
+    expect(store.getState().selectedIds).toEqual([]);
+  });
+
+  it('叠加点击未选项追加', () => {
+    store.setState({ selectedIds: ['a'] });
+    store.getState().toggleSelected('b', true);
+    expect(store.getState().selectedIds).toEqual(['a', 'b']);
+  });
+
+  it('叠加点击已选项移除', () => {
+    store.setState({ selectedIds: ['a', 'b'] });
+    store.getState().toggleSelected('b', true);
+    expect(store.getState().selectedIds).toEqual(['a']);
+  });
+});
+
+describe('store.mutate 分支补齐（v3 残留 #2）', () => {
+  it('空标签成功时不推送 toast', async () => {
+    await store.getState().init();
+    const ok = await store.getState().mutate('', async () => {});
+    expect(ok).toBe(true);
+    expect(store.getState().toasts).toHaveLength(0);
+  });
+
+  it('非 Error 抛出时回退「操作失败」', async () => {
+    const ok = await store.getState().mutate('会失败', async () => {
+      throw '任意故障';
+    });
+    expect(ok).toBe(false);
+    expect(store.getState().toasts.some((toast) => toast.message === '操作失败')).toBe(true);
+  });
+});
+
+describe('store 辅助函数与残留分支（v3 残留 #2）', () => {
+  it('invalidateHealth 自增 healthNonce', () => {
+    const before = store.getState().healthNonce;
+    store.getState().invalidateHealth();
+    expect(store.getState().healthNonce).toBe(before + 1);
+  });
+
+  it('dismissToast 未知 id 静默无副作用', () => {
+    store.getState().pushToast({ message: '保留', tone: 'info' });
+    expect(() => store.getState().dismissToast('ghost')).not.toThrow();
+    expect(store.getState().toasts.map((toast) => toast.message)).toEqual(['保留']);
+  });
+
+  it('activeTabId 缺配时回退第一个页签', () => {
+    const base = defaultSettings();
+    store.setState({
+      settings: {
+        ...base,
+        dashboard: {
+          ...base.dashboard,
+          tabs: [
+            { id: 'tab-a', name: '甲', folderIds: [] },
+            { id: 'tab-b', name: '乙', folderIds: [] },
+          ],
+          activeTabId: 'tab-missing',
+        },
+      },
+    });
+    expect(activeTab(store.getState()).id).toBe('tab-a');
+  });
+
+  it('teardownStore 清理订阅与定时器并复位状态，可重新 init', async () => {
+    await store.getState().init();
+    store.getState().pushToast({ message: '可撤销', tone: 'warning', undo: () => {} });
+    teardownStore();
+    expect(store.getState().toasts).toEqual([]);
+    expect(store.getState().initialized).toBe(false);
+    expect(store.getState().loading).toBe(false);
+
+    await store.getState().init();
+    expect(store.getState().initialized).toBe(true);
+    expect(store.getState().flat.length).toBeGreaterThan(0);
   });
 });

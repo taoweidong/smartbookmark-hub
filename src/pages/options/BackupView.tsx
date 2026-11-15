@@ -58,18 +58,20 @@ export function BackupView({ requestConfirm }: { requestConfirm(request: Confirm
     const source = pending;
     const text = pendingText.current;
     const name = rootName.trim();
-    setPending(null);
     requestConfirm({
       title: '导入书签',
       description: `将在「${folders.find((folder) => folder.id === parentId)?.title ?? '书签栏'}」下新建「${name}」，导入 ${source.parsed.bookmarks} 条书签与 ${source.parsed.folders} 个文件夹。`,
       confirmLabel: '开始导入',
       async onConfirm() {
         setBusy(true);
-        await store.getState().mutate('导入完成', async () => {
+        const ok = await store.getState().mutate('导入完成', async () => {
           await importHtml(text, name, parentId);
         });
-        pendingText.current = '';
         setBusy(false);
+        // 取消或失败都保留预览，用户不必重新选文件
+        if (!ok) return;
+        pendingText.current = '';
+        setPending(null);
       },
     });
   };

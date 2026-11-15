@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { LayoutGrid, Rows3, RotateCcw, ImagePlus, BarChart3 } from 'lucide-react';
 import { store, useApp } from '@/core/store';
+import { DEFAULT_SOLID_COLOR } from '@/core/constants';
 import type { Settings } from '@/core/types';
 import { Segmented } from '@/ui/components/Controls';
 import { ACCENTS } from '@/ui/folderHue';
@@ -13,6 +14,11 @@ const SORTS: { value: Settings['dashboard']['sort']; label: string }[] = [
   { value: 'title', label: '标题 A→Z' },
   { value: 'host', label: '按站点' },
 ];
+
+// 取色器只接受 #rrggbb，而历史数据可能残留图片资源键 asset:background
+function solidColor(value: string): string {
+  return /^#[0-9a-f]{6}$/i.test(value) ? value : DEFAULT_SOLID_COLOR;
+}
 
 function ToolGroup({ label, children }: { label: string; children: React.ReactNode }) {
   return (
@@ -32,9 +38,9 @@ export function DisplayControls() {
   const [perFolderDraft, setPerFolderDraft] = useState(dashboard.perFolder);
   const perFolderTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => setPerFolderDraft(dashboard.perFolder), [dashboard.perFolder]);
-  const [colorDraft, setColorDraft] = useState(dashboard.background.value || '#101731');
+  const [colorDraft, setColorDraft] = useState(solidColor(dashboard.background.value));
   const colorTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => setColorDraft(dashboard.background.value || '#101731'), [dashboard.background.value]);
+  useEffect(() => setColorDraft(solidColor(dashboard.background.value)), [dashboard.background.value]);
 
   const patch = (value: Partial<Settings['dashboard']>) =>
     void store.getState().updateSettings({ dashboard: value });
@@ -134,8 +140,9 @@ export function DisplayControls() {
               });
               return;
             }
-            // 首次切到纯色即生效：写入默认色而非空值（v2 R6）
-            void patch({ background: { type, value: dashboard.background.value || '#101731' } });
+            // 旧值只在本身是合法颜色时才继承：从图片切回来时 value 是资源键，
+            // 直接继承会让取色器与背景 CSS 都拿到非法值。首次切到纯色写默认色而非空值（v2 R6）。
+            void patch({ background: { type, value: solidColor(dashboard.background.value) } });
           }}
         >
           <option value="aurora">极光</option>

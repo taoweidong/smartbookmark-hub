@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { setBackend } from '../backend';
-import { CACHE_PREFIX, cache } from '../cache';
+import { getBackend, setBackend } from '../backend';
+import { CACHE_PREFIX, cache, healthKey } from '../cache';
 import { createDemoBackend } from '../demoBackend';
-import type { BookmarkNode } from '../types';
+import type { BookmarkNode, LinkHealth } from '../types';
 import { listReports, loadReport, runScan, type ScanOptions } from './scan';
 
 function seed(): BookmarkNode[] {
@@ -172,6 +172,48 @@ describe('续扫 checkedIds 持久化（v2 R4.4）', () => {
   });
 });
 
+describe('续扫计数与当前目标集合一致（v3 S8）', () => {
+  it('续扫前删除已检测书签后 checked 不超过 total', async () => {
+    setBackend(createDemoBackend(seed()));
+    const controller = new AbortController();
+    const fetchImpl = vi.fn(async (url: string) => {
+      const status = url.includes('dead.com') ? 404 : url.includes('blocked.com') ? 403 : 200;
+      if (!controller.signal.aborted) controller.abort();
+      return { status, url } as Response;
+    }) as unknown as typeof fetch;
+    const report1 = await runScan(options(fetchImpl, { concurrency: 1, signal: controller.signal }));
+    expect(report1.checked).toBe(1);
+    expect(report1.checkedIds).toEqual(['10']);
+
+    await getBackend().remove('10');
+    const report2 = await runScan(options(mockFetch(), { reportId: report1.id }));
+    expect(report2.total).toBe(4);
+    expect(report2.checked).toBeLessThanOrEqual(report2.total);
+    expect(report2.checked).toBe(4);
+    expect(report2.checkedIds).toHaveLength(4);
+    expect(report2.checkedIds).not.toContain('10');
+  });
+
+  it('续扫前删除已判死链的书签后失败项不再计入 checked', async () => {
+    setBackend(createDemoBackend(seed()));
+    const controller = new AbortController();
+    // 只放行死链一条，随后取消：报告里留下 deadLinks 而没有 checkedIds 覆盖它
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (!url.includes('dead.com')) return { status: 200, url } as Response;
+      controller.abort();
+      return { status: 404, url } as Response;
+    }) as unknown as typeof fetch;
+    const report1 = await runScan(options(fetchImpl, { concurrency: 1, signal: controller.signal }));
+    expect(report1.deadLinks.map((item) => item.bookmark.id)).toEqual(['11']);
+
+    await getBackend().remove('11');
+    const report2 = await runScan(options(mockFetch(), { reportId: report1.id }));
+    expect(report2.total).toBe(4);
+    expect(report2.checked).toBe(4);
+    expect(report2.checked).toBeLessThanOrEqual(report2.total);
+  });
+});
+
 describe('健康缓存键（2026-11-11 优化）', () => {
   it('www 域名扫描结果按页面读取口径写入，不因 ignoreWww 失效', async () => {
     const wwwTree: BookmarkNode[] = [
@@ -195,5 +237,66 @@ describe('健康缓存键（2026-11-11 优化）', () => {
     // 页面统一用 canonicalUrl(item.url)（默认不剥 www）查询，键必须保持一致
     expect(await cache.get(CACHE_PREFIX.health + 'https://www.example.com/a')).toBeDefined();
     expect(await cache.get(CACHE_PREFIX.health + 'https://example.com/a')).toBeUndefined();
+  });
+});
+
+describe('瞬时错误的缓存 TTL（v3 S11）', () => {
+  const HOUR = 60 * 60_000;
+
+  function trackingFetch() {
+    const urls: string[] = [];
+    const impl = vi.fn(async (url: string) => {
+      urls.push(url);
+      const status = url.includes('dead.com') ? 404 : url.includes('blocked.com') ? 403 : 200;
+      return { status, url } as Response;
+    }) as unknown as typeof fetch;
+    return { impl, urls };
+  }
+
+  it('一小时前的 timeout 不再复用，重新检测后转为 ok', async () => {
+    setBackend(createDemoBackend(seed()));
+    const key = healthKey('https://good.com/a');
+    await cache.set<LinkHealth>(key, {
+      canonicalUrl: 'https://good.com/a',
+      status: 'timeout',
+      checkedAt: Date.now() - HOUR,
+    });
+
+    const { impl, urls } = trackingFetch();
+    const report = await runScan(options(impl));
+    expect(report.errors).toEqual([]);
+    expect(urls.some((url) => url.includes('good.com'))).toBe(true);
+    expect((await cache.get<LinkHealth>(key))?.status).toBe('ok');
+  });
+
+  it('短 TTL 内的 timeout 仍复用，避免每次扫描都重打', async () => {
+    setBackend(createDemoBackend(seed()));
+    const key = healthKey('https://good.com/a');
+    await cache.set<LinkHealth>(key, {
+      canonicalUrl: 'https://good.com/a',
+      status: 'timeout',
+      checkedAt: Date.now() - 60_000,
+    });
+
+    const { impl, urls } = trackingFetch();
+    const report = await runScan(options(impl));
+    expect(report.errors.map((item) => item.bookmark.id)).toEqual(['10']);
+    expect(urls.some((url) => url.includes('good.com'))).toBe(false);
+  });
+
+  it('dead 结果在 cacheDays 内仍复用，不被短 TTL 误伤', async () => {
+    setBackend(createDemoBackend(seed()));
+    const key = healthKey('https://dead.com/a');
+    await cache.set<LinkHealth>(key, {
+      canonicalUrl: 'https://dead.com/a',
+      status: 'dead',
+      httpStatus: 404,
+      checkedAt: Date.now() - HOUR,
+    });
+
+    const { impl, urls } = trackingFetch();
+    const report = await runScan(options(impl));
+    expect(report.deadLinks.map((item) => item.bookmark.id)).toEqual(['11']);
+    expect(urls.some((url) => url.includes('dead.com'))).toBe(false);
   });
 });

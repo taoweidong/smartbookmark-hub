@@ -1,5 +1,6 @@
 import { escapeHtml } from './format';
 import type { BookmarkNode } from './types';
+import { isSafeBookmarkUrl } from './url';
 
 function seconds(ts?: number): string {
   const value = typeof ts === 'number' && Number.isFinite(ts) ? ts : Date.now();
@@ -24,6 +25,8 @@ export function toNetscapeHtml(
   const renderNode = (node: BookmarkNode, depth: number) => {
     const pad = '    '.repeat(depth);
     if (node.url) {
+      // 导出的 HTML 在 file:// 下打开即可点击执行，导入侧拦的 scheme 导出侧同样要拦
+      if (!isSafeBookmarkUrl(node.url)) return;
       const nodeTags = tags[node.id];
       const tagAttr = nodeTags?.length ? ` TAGS="${escapeHtml(nodeTags.join(','))}"` : '';
       lines.push(

@@ -3,6 +3,7 @@ import type { FlatBookmark, LinkStatus } from '@/core/types';
 import { displayUrl } from '@/core/url';
 import { timeAgo } from '@/core/format';
 import { Favicon } from './Favicon';
+import { isSelfActivation } from '../keyboard';
 
 const HEALTH: Partial<Record<LinkStatus, { color: string; label: string }>> = {
   dead: { color: 'var(--danger)', label: '链接失效' },
@@ -71,7 +72,7 @@ export function BookmarkCard({
         }
       }}
       onKeyDown={(event) => {
-        if (event.key === 'Enter' || event.key === ' ') {
+        if (isSelfActivation(event)) {
           event.preventDefault();
           onOpen(bookmark);
         }

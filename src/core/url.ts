@@ -6,7 +6,8 @@ export function isHttpUrl(url: string): boolean {
 
 export function hostOf(url: string): string {
   try {
-    return new URL(url.trim()).hostname.toLowerCase();
+    // FQDN 末尾点与裸域名是同一 host，否则重复检测漏判、同域限速桶被拆开
+    return new URL(url.trim()).hostname.toLowerCase().replace(/\.$/, '');
   } catch {
     return '';
   }
@@ -17,12 +18,17 @@ function isTrackingParam(key: string): boolean {
   return k.startsWith('utm_') || TRACKING_PARAMS.includes(k);
 }
 
-function safeDecode(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
+const EXECUTABLE_SCHEME = /^(javascript|data|vbscript):/i;
+
+/**
+ * 备份导入的 scheme 白名单：只拦可执行 scheme，chrome:// 与 file:// 等原样放行，
+ * 与 toJsonBackup「整棵树原样导出」的契约对齐，保证导出→导入可往返。
+ */
+export function isSafeBookmarkUrl(url: string): boolean {
+  // URL 解析器会在任意位置剔除 \t\n\r（`java\tscript:` 等价于 `javascript:`），
+  // 因此检测前先做同样归一化，否则可执行 scheme 能借内部空白绕过拦截。
+  const raw = url.replace(/[\t\n\r]/g, '').trim();
+  return raw.length > 0 && !EXECUTABLE_SCHEME.test(raw);
 }
 
 export interface CanonicalOptions {
@@ -40,7 +46,7 @@ export function canonicalUrl(url: string, opts: CanonicalOptions = {}): string {
     return raw.toLowerCase();
   }
 
-  let host = parsed.hostname.toLowerCase();
+  let host = parsed.hostname.toLowerCase().replace(/\.$/, '');
   if (opts.ignoreWww && host.startsWith('www.')) host = host.slice(4);
 
   const defaultPort =
@@ -48,7 +54,9 @@ export function canonicalUrl(url: string, opts: CanonicalOptions = {}): string {
     (parsed.protocol === 'https:' && parsed.port === '443');
   const port = parsed.port && !defaultPort ? `:${parsed.port}` : '';
 
-  const path = safeDecode(parsed.pathname).replace(/\/+$/, '') || '/';
+  // 不解码 pathname：%2F 解码成 / 会让两个不同文档撞同一个 healthKey。
+  // 空格与非 ASCII 已由 URL 解析器统一百分号编码，等价性不受影响。
+  const path = parsed.pathname.replace(/\/+$/, '') || '/';
 
   const params = [...parsed.searchParams.entries()]
     .filter(([key]) => !isTrackingParam(key))

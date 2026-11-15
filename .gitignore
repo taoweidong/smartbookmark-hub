@@ -7,3 +7,9 @@ coverage/
 .DS_Store
 .e2e-profile/
 test-results/
+.vscode/
+.workbuddy/
+
+# 扩展打包私钥与产物：泄露即可伪造同 ID 更新包，绝不入库
+*.pem
+*.crx

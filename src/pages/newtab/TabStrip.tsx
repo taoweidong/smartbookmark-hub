@@ -3,6 +3,7 @@ import { Plus, Pencil, Trash2, LayoutGrid } from 'lucide-react';
 import { store, useApp } from '@/core/store';
 import { uid } from '@/core/format';
 import type { DashboardTab } from '@/core/types';
+import { isSelfActivation } from '@/ui/keyboard';
 
 export function TabStrip({
   onAdd,
@@ -49,7 +50,7 @@ export function TabStrip({
             onClick={() => activate(tab.id)}
             onDoubleClick={() => onRename(tab)}
             onKeyDown={(event) => {
-              if (event.key === 'Enter' || event.key === ' ') {
+              if (isSelfActivation(event)) {
                 event.preventDefault();
                 activate(tab.id);
               }

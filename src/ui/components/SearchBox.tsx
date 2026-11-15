@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useId, useRef } from 'react';
 import { Search, X, Loader2, Command } from 'lucide-react';
 import { useApp } from '@/core/store';
 import type { SearchController } from '../hooks/useSearch';
@@ -16,22 +16,24 @@ export function SearchBox({
   autoFocus?: boolean;
 }) {
   const wrapRef = useRef<HTMLDivElement>(null);
+  const optionPrefix = useId();
   const includeHistory = useApp((state) => state.settings.search.includeHistory);
   const recent = useApp((state) => state.settings.recentQueries);
-  const { query, results, searching, activeIndex, open, inputRef } = controller;
+  const { query, results, searching, activeIndex, open, inputRef, setOpen } = controller;
 
   useEffect(() => {
     if (autoFocus) inputRef.current?.focus();
   }, [autoFocus, inputRef]);
 
+  // 依赖里不能放 controller：它每次渲染都是新对象，会导致监听反复解绑重绑
   useEffect(() => {
     if (!open) return;
     const onDown = (event: MouseEvent) => {
-      if (!wrapRef.current?.contains(event.target as Node)) controller.setOpen(false);
+      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
     };
     document.addEventListener('mousedown', onDown);
     return () => document.removeEventListener('mousedown', onDown);
-  }, [open, controller]);
+  }, [open, setOpen]);
 
   const bookmarkCount = results.filter((result) => result.kind === 'bookmark').length;
   const historyCount = results.filter((result) => result.kind === 'history').length;
@@ -62,6 +64,7 @@ export function SearchBox({
           aria-expanded={open}
           aria-controls="sbh-results"
           aria-autocomplete="list"
+          aria-activedescendant={open && results[activeIndex] ? `${optionPrefix}-${activeIndex}` : undefined}
           aria-label="全局搜索"
           value={query}
           placeholder={placeholder}
@@ -101,6 +104,7 @@ export function SearchBox({
                 results={results}
                 query={query}
                 activeIndex={activeIndex}
+                idPrefix={optionPrefix}
                 compact={size === 'sm'}
                 onHover={controller.setActiveIndex}
                 onPick={(result) => void controller.activate(result)}

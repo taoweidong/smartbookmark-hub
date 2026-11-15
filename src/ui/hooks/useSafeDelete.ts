@@ -13,6 +13,7 @@ export function useSafeDelete(requestConfirm: (request: ConfirmRequest) => void)
         items: preview,
         confirmLabel: '确认删除',
         danger: true,
+        recoverable: true,
         async onConfirm() {
           try {
             const batch = await deleteWithUndo(ids, label);

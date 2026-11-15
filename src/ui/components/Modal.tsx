@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { X } from 'lucide-react';
-import { isTopLayer, popLayer, pushLayer } from '../popupStack';
+import { useDialogLayer } from '../hooks/useDialogLayer';
 
 interface ModalProps {
   open: boolean;
@@ -15,31 +15,13 @@ interface ModalProps {
 
 export function Modal({ open, title, subtitle, onClose, children, footer, width = 520 }: ModalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
-  // 用 ref 持有 onClose：父组件的内联回调每次渲染都是新引用，
-  // 若进入 effect 依赖会导致弹层栈重排与焦点重抢（v2 R6）
-  const onCloseRef = useRef(onClose);
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  });
+  useDialogLayer(open, panelRef, onClose);
 
   useEffect(() => {
     if (!open) return;
-    const layerId = pushLayer();
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && isTopLayer(layerId)) {
-        event.stopPropagation();
-        onCloseRef.current();
-      }
-    };
-    document.addEventListener('keydown', onKey);
-    const focusable = panelRef.current?.querySelector<HTMLElement>(
-      'input, textarea, select, button:not([data-close])',
-    );
-    focusable?.focus();
-    return () => {
-      document.removeEventListener('keydown', onKey);
-      popLayer(layerId);
-    };
+    panelRef.current
+      ?.querySelector<HTMLElement>('input, textarea, select, button:not([data-close])')
+      ?.focus();
   }, [open]);
 
   if (!open) return null;
@@ -84,6 +66,8 @@ export interface ConfirmRequest {
   items?: { title: string; detail?: string; tone?: 'danger' | 'warn' | 'info' }[];
   confirmLabel?: string;
   danger?: boolean;
+  /** 仅软删除（进回收站）置 true；导入/重置/清缓存/永久删除都不该显示回收站提示 */
+  recoverable?: boolean;
   onConfirm(): void | Promise<void>;
 }
 
@@ -147,10 +131,12 @@ export function ConfirmDialog({
       ) : (
         <p className="text-[13px] text-text-dim">此操作会立即生效。</p>
       )}
-      <p className="mt-3 flex items-center gap-1.5 text-[11.5px] text-text-faint">
-        <span className="h-[5px] w-[5px] rounded-full bg-ok" aria-hidden="true" />
-        删除的内容会进入回收站，可随时恢复。
-      </p>
+      {request.recoverable && (
+        <p className="mt-3 flex items-center gap-1.5 text-[11.5px] text-text-faint">
+          <span className="h-[5px] w-[5px] rounded-full bg-ok" aria-hidden="true" />
+          删除的内容会进入回收站，可随时恢复。
+        </p>
+      )}
     </Modal>
   );
 }

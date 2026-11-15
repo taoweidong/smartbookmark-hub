@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { getBackend } from './backend';
-import { SETTINGS_KEY } from './constants';
+import { DEFAULT_SOLID_COLOR, SETTINGS_KEY } from './constants';
 import {
   defaultSettings,
   loadSettings,
@@ -70,11 +70,17 @@ describe('saveSettings / resetSettings', () => {
     expect((await loadSettings()).dashboard.cardSize).toBe('lg');
   });
 
-  it('resetSettings 恢复全部默认值', async () => {
+  it('resetSettings 恢复偏好默认值，但保留用户标签', async () => {
     await saveSettings({ theme: 'light', search: { maxResults: 5 }, tags: { x: ['t'] } });
     const reset = await resetSettings();
-    expect(reset).toEqual(defaultSettings());
-    expect(await loadSettings()).toEqual(defaultSettings());
+    const base = defaultSettings();
+    expect(reset.theme).toBe(base.theme);
+    expect(reset.accent).toBe(base.accent);
+    expect(reset.search).toEqual(base.search);
+    expect(reset.scan).toEqual(base.scan);
+    expect(reset.dashboard).toEqual(base.dashboard);
+    expect(reset.tags).toEqual({ x: ['t'] });
+    expect(await loadSettings()).toEqual(reset);
   });
 });
 
@@ -160,6 +166,52 @@ describe('settings 形状防御（v2 R4.7）', () => {
   });
 });
 
+describe('背景颜色契约防御（v3 S5）', () => {
+  async function loadWithBackground(background: unknown) {
+    await getBackend().storageSet(SETTINGS_KEY, {
+      dashboard: { ...defaultSettings().dashboard, background },
+    });
+    return (await loadSettings()).dashboard.background;
+  }
+
+  it('纯色类型残留图片资源键时修复为默认颜色', async () => {
+    expect(await loadWithBackground({ type: 'solid', value: 'asset:background' })).toEqual({
+      type: 'solid',
+      value: DEFAULT_SOLID_COLOR,
+    });
+  });
+
+  it('纯色类型的空值与非法颜色同样修复为默认颜色', async () => {
+    for (const value of ['', 'red', '#12345', '#1234567']) {
+      expect(await loadWithBackground({ type: 'solid', value })).toEqual({
+        type: 'solid',
+        value: DEFAULT_SOLID_COLOR,
+      });
+    }
+  });
+
+  it('合法纯色原样保留，大小写不敏感', async () => {
+    expect(await loadWithBackground({ type: 'solid', value: '#FF8800' })).toEqual({
+      type: 'solid',
+      value: '#FF8800',
+    });
+  });
+
+  it('图片类型的资源键不被误伤', async () => {
+    expect(await loadWithBackground({ type: 'image', value: 'asset:background', revision: 7 })).toEqual({
+      type: 'image',
+      value: 'asset:background',
+      revision: 7,
+    });
+  });
+
+  it('value 缺失或非字符串时整个背景回退默认', async () => {
+    expect(await loadWithBackground({ type: 'image' })).toEqual(defaultSettings().dashboard.background);
+    expect(await loadWithBackground({ type: 'solid', value: null })).toEqual(defaultSettings().dashboard.background);
+    expect(await loadWithBackground({ type: 'solid', value: 123 })).toEqual(defaultSettings().dashboard.background);
+  });
+});
+
 describe('设置版本与并发写（2026-11-11 优化）', () => {
   it('无 version 的旧存储补齐版本并保留用户设置', async () => {
     await getBackend().storageSet(SETTINGS_KEY, { theme: 'light', search: { maxResults: 7 } });
@@ -185,5 +237,57 @@ describe('设置版本与并发写（2026-11-11 优化）', () => {
     expect(settings.tags).toEqual({ b1: ['x'], b2: ['y'] });
     expect(settings.recentQueries).toEqual(['hello']);
     expect(settings.theme).toBe('light');
+  });
+
+  it('高版本存储经任何写入入口都保持原值，不被旧代码降级（v3 S10）', async () => {
+    const future = {
+      version: 99,
+      theme: 'dark',
+      recentQueries: ['旧查询'],
+      tags: { b1: ['x'] },
+      futureOnlyField: { keep: true },
+    };
+    await getBackend().storageSet(SETTINGS_KEY, future);
+
+    await rememberQuery('新查询');
+    await setTags('b2', ['y']);
+    await saveSettings({ theme: 'light' });
+    await resetSettings();
+
+    expect(await getBackend().storageGet(SETTINGS_KEY)).toEqual(future);
+  });
+});
+
+describe('主题与主色枚举防御（v3 S1）', () => {
+  it('非法 theme 回退默认，避免 ThemeToggle 解构 undefined 白屏', async () => {
+    for (const theme of ['neon', '', 'DARK', null, 42, {}]) {
+      await getBackend().storageSet(SETTINGS_KEY, { version: 1, theme });
+      expect((await loadSettings()).theme).toBe(defaultSettings().theme);
+    }
+  });
+
+  it('合法 theme 三值全部保留', async () => {
+    for (const theme of ['light', 'dark', 'system'] as const) {
+      await getBackend().storageSet(SETTINGS_KEY, { version: 1, theme });
+      expect((await loadSettings()).theme).toBe(theme);
+    }
+  });
+
+  it('非法 accent 回退默认，合法四值保留', async () => {
+    for (const accent of ['neon', '', null, 7]) {
+      await getBackend().storageSet(SETTINGS_KEY, { version: 1, accent });
+      expect((await loadSettings()).accent).toBe(defaultSettings().accent);
+    }
+    for (const accent of ['gilt', 'azure', 'verdant', 'magenta'] as const) {
+      await getBackend().storageSet(SETTINGS_KEY, { version: 1, accent });
+      expect((await loadSettings()).accent).toBe(accent);
+    }
+  });
+
+  it('saveSettings 写入非法枚举同样被拦在存储边界', async () => {
+    await saveSettings({ theme: 'neon' as never, accent: 'neon' as never });
+    const settings = await loadSettings();
+    expect(settings.theme).toBe(defaultSettings().theme);
+    expect(settings.accent).toBe(defaultSettings().accent);
   });
 });
