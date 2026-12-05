@@ -3,6 +3,7 @@ import { bookmarkService, flattenTree } from './bookmarks';
 import { buildEntries } from './search';
 import { defaultSettings } from './settings';
 import { getBackend } from './backend';
+import { SETTINGS_KEY } from './constants';
 import { activeTab, store, teardownStore } from './store';
 
 async function seedEntries(count = 1): Promise<void> {
@@ -356,5 +357,35 @@ describe('store 辅助函数与残留分支（v3 残留 #2）', () => {
     await store.getState().init();
     expect(store.getState().initialized).toBe(true);
     expect(store.getState().flat.length).toBeGreaterThan(0);
+  });
+});
+
+describe('store.updateTabs', () => {
+  it('变换页签后写盘并同步到 store', async () => {
+    await store.getState().init();
+    const first = store.getState().settings.dashboard.tabs[0];
+
+    const ok = await store.getState().updateTabs(
+      (tabs) => tabs.map((tab) => (tab.id === first.id ? { ...tab, name: '日常' } : tab)),
+      (tabs) => ({ activeTabId: tabs[0].id }),
+    );
+
+    expect(ok).toBe(true);
+    expect(store.getState().settings.dashboard.tabs[0].name).toBe('日常');
+    expect(store.getState().settings.dashboard.activeTabId).toBe(first.id);
+    const persisted = await getBackend().storageGet<{ dashboard: { tabs: { name: string }[] } }>(SETTINGS_KEY);
+    expect(persisted?.dashboard.tabs[0].name).toBe('日常');
+  });
+
+  it('写入失败时给出错误提示且不向外抛出', async () => {
+    await store.getState().init();
+    vi.spyOn(getBackend(), 'storageSet').mockRejectedValue(new Error('存储配额已满'));
+
+    const failed = await store.getState().updateTabs((tabs) => [...tabs, { id: 'tab-new', name: '新页签', folderIds: [] }]);
+
+    expect(failed).toBe(false);
+    expect(store.getState().settings.dashboard.tabs.some((tab) => tab.id === 'tab-new')).toBe(false);
+    expect(store.getState().toasts.at(-1)?.message).toBe('存储配额已满');
+    expect(store.getState().toasts.at(-1)?.tone).toBe('danger');
   });
 });

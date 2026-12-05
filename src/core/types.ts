@@ -52,6 +52,19 @@ export interface DashboardTab {
   id: string;
   name: string;
   folderIds: string[];
+  /**
+   * 页签内的常用网站组，显示在首页该页签顶部。旧存档没有该键，
+   * normalize 不回填以保持旧数据形状，读取统一走 siteGroupsOf()。
+   */
+  siteGroups?: SiteGroup[];
+}
+
+/** 常用网站组：从书签里手动标记的快捷入口，bookmarkIds 的顺序即展示顺序 */
+export interface SiteGroup {
+  id: string;
+  name: string;
+  /** 书签 id；书签被删除后悬空，渲染时跳过、保存分组时清理 */
+  bookmarkIds: string[];
 }
 
 export interface Settings {

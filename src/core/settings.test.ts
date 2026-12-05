@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { getBackend } from './backend';
 import { DEFAULT_SOLID_COLOR, SETTINGS_KEY } from './constants';
+import { addSiteGroup, siteGroupsOf } from './siteGroups';
+import type { DashboardTab, SiteGroup } from './types';
 import {
   defaultSettings,
   loadSettings,
@@ -9,6 +11,7 @@ import {
   resetSettings,
   saveSettings,
   setTags,
+  updateTabs,
 } from './settings';
 
 describe('defaultSettings', () => {
@@ -289,5 +292,123 @@ describe('主题与主色枚举防御（v3 S1）', () => {
     const settings = await loadSettings();
     expect(settings.theme).toBe(defaultSettings().theme);
     expect(settings.accent).toBe(defaultSettings().accent);
+  });
+});
+
+describe('常用网站组：形状防御与写入', () => {
+  it('页签没有 siteGroups 时不回填，旧存档形状保持原样', async () => {
+    await saveSettings({ dashboard: { tabs: [{ id: 't1', name: '工作', folderIds: ['1'] }] } });
+    const tabs = (await loadSettings()).dashboard.tabs;
+    expect(tabs).toEqual([{ id: 't1', name: '工作', folderIds: ['1'] }]);
+    expect('siteGroups' in tabs[0]).toBe(false);
+  });
+
+  it('合法 siteGroups 保留并清洗成员，非法整体丢弃该键', async () => {
+    await getBackend().storageSet(SETTINGS_KEY, {
+      dashboard: {
+        tabs: [
+          {
+            id: 't1',
+            name: '工作',
+            folderIds: ['1'],
+            siteGroups: [
+              { id: 'g1', name: '开发', bookmarkIds: ['a', 'a', 1, 'b'] },
+              { id: 'bad', name: '缺成员' },
+            ],
+          },
+          { id: 't2', name: '学习', folderIds: ['2'], siteGroups: 'bad' },
+        ],
+        activeTabId: 't1',
+      },
+    });
+    const tabs = (await loadSettings()).dashboard.tabs;
+    expect(tabs.map((tab) => tab.id)).toEqual(['t1', 't2']);
+    expect(tabs[0].siteGroups).toEqual([{ id: 'g1', name: '开发', bookmarkIds: ['a', 'b'] }]);
+    expect('siteGroups' in tabs[1]).toBe(false);
+  });
+
+  it('updateTabs 基于队列里的最新页签做变换，连续调用不互相覆盖', async () => {
+    // 两段变换都「在现有分组后追加」：若各自基于调用时的快照，后写者会抹掉先写者的「开发」
+    const append =
+      (name: string) =>
+      (tabs: DashboardTab[]): DashboardTab[] =>
+        tabs.map((tab) => ({ ...tab, siteGroups: addSiteGroup(siteGroupsOf(tab), name) }));
+    await saveSettings({ dashboard: { tabs: [{ id: 't1', name: '工作', folderIds: [] }] } });
+
+    await Promise.all([updateTabs(append('开发')), updateTabs(append('设计'))]);
+
+    const tabs = (await loadSettings()).dashboard.tabs;
+    expect(tabs[0].siteGroups?.map((group) => group.name)).toEqual(['开发', '设计']);
+  });
+
+  it('updateTabs 原样返回时不写盘', async () => {
+    await saveSettings({ dashboard: { tabs: [{ id: 't1', name: '工作', folderIds: [] }] } });
+    const before = await getBackend().storageGet(SETTINGS_KEY);
+    const setSpy = vi.spyOn(getBackend(), 'storageSet');
+
+    await updateTabs((tabs) => tabs);
+
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(await getBackend().storageGet(SETTINGS_KEY)).toEqual(before);
+  });
+
+  it('updateTabs 可与页签同一次写入其它 dashboard 字段，字段还能基于变换后的页签计算', async () => {
+    await saveSettings({
+      dashboard: {
+        tabs: [
+          { id: 't1', name: '工作', folderIds: [] },
+          { id: 't2', name: '学习', folderIds: [] },
+        ],
+      },
+    });
+
+    await updateTabs((tabs) => [...tabs, { id: 't3', name: '娱乐', folderIds: [] }], { activeTabId: 't3' });
+    let settings = await loadSettings();
+    expect(settings.dashboard.tabs.map((tab) => tab.id)).toEqual(['t1', 't2', 't3']);
+    expect(settings.dashboard.activeTabId).toBe('t3');
+
+    // 删除页签后把激活项回退到剩余的第一个：只有变换完成才知道是谁
+    await updateTabs((tabs) => tabs.filter((tab) => tab.id !== 't1'), (tabs) => ({ activeTabId: tabs[0].id }));
+    settings = await loadSettings();
+    expect(settings.dashboard.tabs.map((tab) => tab.id)).toEqual(['t2', 't3']);
+    expect(settings.dashboard.activeTabId).toBe('t2');
+  });
+
+  it('updateTabs 页签没变但带了其它字段时仍然写盘', async () => {
+    await updateTabs((tabs) => tabs, { perFolder: 12 });
+    expect((await loadSettings()).dashboard.perFolder).toBe(12);
+  });
+
+  it('resetSettings 把各页签的网站组按顺序归并进默认页签', async () => {
+    const groups: SiteGroup[] = [
+      { id: 'g1', name: '开发', bookmarkIds: ['a'] },
+      { id: 'g2', name: '课程', bookmarkIds: ['b'] },
+      { id: 'g3', name: '文档', bookmarkIds: [] },
+    ];
+    await saveSettings({
+      theme: 'light',
+      dashboard: {
+        tabs: [
+          { id: 't1', name: '工作', folderIds: ['1'], siteGroups: [groups[0]] },
+          { id: 't2', name: '学习', folderIds: ['2'], siteGroups: [groups[1], groups[2]] },
+        ],
+      },
+    });
+    const reset = await resetSettings();
+    const base = defaultSettings();
+
+    expect(reset.theme).toBe(base.theme);
+    expect(reset.dashboard.tabs).toEqual([
+      { id: base.dashboard.tabs[0].id, name: base.dashboard.tabs[0].name, folderIds: [], siteGroups: groups },
+    ]);
+    expect(reset.dashboard.activeTabId).toBe(base.dashboard.activeTabId);
+    expect((await loadSettings()).dashboard.tabs).toEqual(reset.dashboard.tabs);
+  });
+
+  it('没有网站组时 resetSettings 的 dashboard 与默认值完全一致', async () => {
+    await saveSettings({ dashboard: { tabs: [{ id: 't1', name: '工作', folderIds: ['1'] }] } });
+    const reset = await resetSettings();
+    expect(reset.dashboard).toEqual(defaultSettings().dashboard);
+    expect('siteGroups' in reset.dashboard.tabs[0]).toBe(false);
   });
 });

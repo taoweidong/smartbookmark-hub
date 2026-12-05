@@ -5,8 +5,16 @@ import { bookmarkService, collectFolders, countBookmarks, flattenTree, type Fold
 import { UNDO_WINDOW_MS } from './constants';
 import { uid } from './format';
 import { buildEntries, searchAll } from './search';
-import { defaultSettings, loadSettings, saveSettings, subscribeSettings, type SettingsPatch } from './settings';
-import type { BookmarkNode, FlatBookmark, SearchEntry, SearchResult, Settings, Toast } from './types';
+import {
+  defaultSettings,
+  loadSettings,
+  saveSettings,
+  subscribeSettings,
+  updateTabs as writeTabs,
+  type SettingsPatch,
+  type TabsPatch,
+} from './settings';
+import type { BookmarkNode, DashboardTab, FlatBookmark, SearchEntry, SearchResult, Settings, Toast } from './types';
 
 export interface AppState {
   initialized: boolean;
@@ -34,6 +42,11 @@ export interface AppActions {
   setQuery(query: string): void;
   runSearch(query: string): Promise<void>;
   updateSettings(patch: SettingsPatch): Promise<void>;
+  /**
+   * 页签的变换式写入（页签增删改排与常用网站组都走这里），基于队列里的最新页签，连续操作不互相覆盖。
+   * patch 与页签同一次落盘。失败时已给出提示，返回 false 让调用方决定是否收尾（如保留编辑中的弹窗）。
+   */
+  updateTabs(transform: (tabs: DashboardTab[]) => DashboardTab[], patch?: TabsPatch): Promise<boolean>;
   toggleSelected(id: string, additive?: boolean): void;
   selectMany(ids: string[]): void;
   clearSelection(): void;
@@ -183,6 +196,20 @@ export const store = createStore<AppStore>()((set, get) => ({
         message: error instanceof Error ? error.message : '设置保存失败',
         tone: 'danger',
       });
+    }
+  },
+
+  async updateTabs(transform, patch) {
+    try {
+      set({ settings: await writeTabs(transform, patch) });
+      return true;
+    } catch (error) {
+      // 与 updateSettings 同样由调用方 void 触发：在这里统一兜底提示
+      get().pushToast({
+        message: error instanceof Error ? error.message : '设置保存失败',
+        tone: 'danger',
+      });
+      return false;
     }
   },
 

@@ -1,6 +1,7 @@
 import { getBackend } from './backend';
 import { DEFAULT_SOLID_COLOR, SETTINGS_KEY } from './constants';
-import type { Settings } from './types';
+import { collectSiteGroups, sanitizeSiteGroups } from './siteGroups';
+import type { DashboardTab, Settings } from './types';
 
 export const DEFAULT_TAB_ID = 'tab-default';
 
@@ -87,6 +88,19 @@ export function migrateSettings(raw: unknown): unknown {
   return { ...source, version: SETTINGS_VERSION };
 }
 
+/**
+ * 网站组形状防御。字段缺失时原样返回：旧存档的页签就是 { id, name, folderIds }，
+ * 读取不该把它们改写成带 siteGroups: [] 的新形状（会惊动按值比对页签的调用方与用例）。
+ */
+function normalizeTab(tab: DashboardTab): DashboardTab {
+  if (tab.siteGroups === undefined) return tab;
+  const groups = sanitizeSiteGroups(tab.siteGroups);
+  if (groups) return { ...tab, siteGroups: groups };
+  const next = { ...tab };
+  delete next.siteGroups;
+  return next;
+}
+
 function normalize(raw: unknown): Settings {
   const base = defaultSettings();
   const migrated = migrateSettings(raw);
@@ -105,7 +119,7 @@ function normalize(raw: unknown): Settings {
           tab.folderIds.every((id) => typeof id === 'string'),
       )
     : [];
-  next.dashboard.tabs = tabs.length ? tabs : base.dashboard.tabs;
+  next.dashboard.tabs = (tabs.length ? tabs : base.dashboard.tabs).map(normalizeTab);
   if (!next.dashboard.tabs.some((tab) => tab.id === next.dashboard.activeTabId)) {
     next.dashboard.activeTabId = next.dashboard.tabs[0].id;
   }
@@ -166,8 +180,12 @@ function writeSettings(transform: (current: Settings) => Settings): Promise<Sett
     // 高版本存储只在内存里给出默认值视图：任何写回都会把新结构降级成旧默认，
     // 抹掉更新版本写入的用户数据，因此这里直接跳过落盘
     if (isFutureVersion(raw)) return normalize(raw);
-    const next = transform(normalize(raw));
-    await getBackend().storageSet(SETTINGS_KEY, next);
+    const current = normalize(raw);
+    const next = transform(current);
+    // 变换原样返回（如磁贴拖到自身）时不写盘：省掉无谓的 storage 写入与随之而来的变更广播
+    if (next !== current) {
+      await getBackend().storageSet(SETTINGS_KEY, next);
+    }
     return next;
   });
 }
@@ -176,9 +194,33 @@ export function saveSettings(patch: SettingsPatch): Promise<Settings> {
   return writeSettings((current) => mergeSettings(current, patch));
 }
 
+/** 与页签同一次写入的其它 dashboard 字段；写成函数时可基于变换后的页签计算（如删除后回退激活项） */
+export type TabsPatch = Partial<Settings['dashboard']> | ((tabs: DashboardTab[]) => Partial<Settings['dashboard']>);
+
+/**
+ * 页签数组的变换式写入：transform 拿到的是队列轮到自己时的最新页签，
+ * 连续两次操作（连点星标、连拖磁贴）不会像「组件快照 + 整体覆盖」那样丢掉前一次修改。
+ * patch 与页签数组同一次落盘（新建页签并激活、删除页签并回退），不会出现两步之间被读到的中间态。
+ * 页签与 patch 都没有变化时不写盘。
+ */
+export function updateTabs(transform: (tabs: DashboardTab[]) => DashboardTab[], patch?: TabsPatch): Promise<Settings> {
+  return writeSettings((current) => {
+    const tabs = transform(current.dashboard.tabs);
+    const extra = typeof patch === 'function' ? patch(tabs) : patch;
+    if (tabs === current.dashboard.tabs && !extra) return current;
+    return mergeSettings(current, { dashboard: { ...extra, tabs } });
+  });
+}
+
 export function resetSettings(): Promise<Settings> {
-  // 标签是用户数据而非偏好，且不入回收站无法撤销：恢复默认只重置偏好
-  return writeSettings((current) => ({ ...defaultSettings(), tags: current.tags }));
+  // 标签与常用网站组是用户数据而非偏好，且不入回收站无法撤销：恢复默认只重置偏好。
+  // 网站组挂在页签上，而页签会被重置，所以把各组按页签顺序归并进默认页签。
+  return writeSettings((current) => {
+    const base = defaultSettings();
+    const siteGroups = collectSiteGroups(current.dashboard.tabs);
+    const tabs = siteGroups.length ? [{ ...base.dashboard.tabs[0], siteGroups }] : base.dashboard.tabs;
+    return { ...base, dashboard: { ...base.dashboard, tabs }, tags: current.tags };
+  });
 }
 
 export function subscribeSettings(callback: () => void): () => void {
