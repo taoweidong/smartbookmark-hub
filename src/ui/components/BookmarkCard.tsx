@@ -1,4 +1,4 @@
-import { Pencil, Trash2, ExternalLink, Tag, AlertTriangle, ShieldQuestion } from 'lucide-react';
+import { Pencil, Trash2, ExternalLink, Star, Tag, AlertTriangle, ShieldQuestion } from 'lucide-react';
 import type { FlatBookmark, LinkStatus } from '@/core/types';
 import { displayUrl } from '@/core/url';
 import { timeAgo } from '@/core/format';
@@ -24,6 +24,10 @@ export interface BookmarkCardProps {
   onOpen(bookmark: FlatBookmark): void;
   onEdit?(bookmark: FlatBookmark): void;
   onDelete?(bookmark: FlatBookmark): void;
+  /** 传入后操作区出现「加入常用组」（首页卡片标记入口） */
+  onMark?(bookmark: FlatBookmark): void;
+  /** 已在常用组里：星标实心并标记为已按下，一点开就能看出来 */
+  marked?: boolean;
   onSelect?(id: string, additive: boolean): void;
 }
 
@@ -39,6 +43,8 @@ export function BookmarkCard({
   onOpen,
   onEdit,
   onDelete,
+  onMark,
+  marked = false,
   onSelect,
 }: BookmarkCardProps) {
   const health = status ? HEALTH[status] : undefined;
@@ -142,6 +148,21 @@ export function BookmarkCard({
           >
             <ExternalLink size={12} aria-hidden="true" />
           </button>
+          {onMark && (
+            <button
+              type="button"
+              className="icon-btn h-6 w-6"
+              aria-label={`加入常用组 ${bookmark.title}`}
+              aria-pressed={marked}
+              title={marked ? '已在常用组，点击查看或加入其他分组' : '加入常用组'}
+              onClick={(event) => {
+                event.stopPropagation();
+                onMark(bookmark);
+              }}
+            >
+              <Star size={12} aria-hidden="true" fill={marked ? 'currentColor' : 'none'} />
+            </button>
+          )}
           {onEdit && (
             <button
               type="button"

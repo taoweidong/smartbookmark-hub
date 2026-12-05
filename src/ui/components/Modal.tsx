@@ -1,28 +1,31 @@
 import { useEffect, useRef } from 'react';
-import type { ReactNode } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import { X } from 'lucide-react';
 import { useDialogLayer } from '../hooks/useDialogLayer';
 
 interface ModalProps {
   open: boolean;
   title: string;
-  subtitle?: string;
+  subtitle?: ReactNode;
   onClose(): void;
   children: ReactNode;
   footer?: ReactNode;
   width?: number;
+  /** 打开时优先聚焦的元素（按入口意图决定光标落到哪个输入框）；没传或元素未渲染时取面板里第一个可操作控件 */
+  initialFocus?: RefObject<HTMLElement | null>;
 }
 
-export function Modal({ open, title, subtitle, onClose, children, footer, width = 520 }: ModalProps) {
+export function Modal({ open, title, subtitle, onClose, children, footer, width = 520, initialFocus }: ModalProps) {
   const panelRef = useRef<HTMLDivElement>(null);
   useDialogLayer(open, panelRef, onClose);
 
   useEffect(() => {
     if (!open) return;
-    panelRef.current
-      ?.querySelector<HTMLElement>('input, textarea, select, button:not([data-close])')
-      ?.focus();
-  }, [open]);
+    (
+      initialFocus?.current ??
+      panelRef.current?.querySelector<HTMLElement>('input, textarea, select, button:not([data-close])')
+    )?.focus();
+  }, [open, initialFocus]);
 
   if (!open) return null;
 

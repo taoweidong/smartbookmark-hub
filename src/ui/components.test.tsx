@@ -411,6 +411,33 @@ describe('BookmarkCard', () => {
     expect(onSelect).toHaveBeenCalledWith('b1', true);
   });
 
+  it('传入 onMark 才渲染「加入常用组」，点击回调该书签且不触发打开', () => {
+    const onMark = vi.fn();
+    const onOpen = vi.fn();
+    const { unmount } = render(<BookmarkCard bookmark={bookmark} hue="#f2b33d" onOpen={onOpen} />);
+    expect(screen.queryByLabelText('加入常用组 知乎')).not.toBeInTheDocument();
+    unmount();
+
+    render(<BookmarkCard bookmark={bookmark} hue="#f2b33d" onOpen={onOpen} onMark={onMark} />);
+    fireEvent.click(screen.getByLabelText('加入常用组 知乎'));
+    expect(onMark).toHaveBeenCalledWith(bookmark);
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('marked 时星标实心并标记为已按下，未 marked 时保持空心', () => {
+    const { unmount } = render(<BookmarkCard bookmark={bookmark} hue="#f2b33d" onOpen={() => {}} onMark={() => {}} marked />);
+    const pressed = screen.getByLabelText('加入常用组 知乎');
+    expect(pressed).toHaveAttribute('aria-pressed', 'true');
+    expect(pressed).toHaveAttribute('title', '已在常用组，点击查看或加入其他分组');
+    expect(pressed.querySelector('svg')).toHaveAttribute('fill', 'currentColor');
+    unmount();
+
+    render(<BookmarkCard bookmark={bookmark} hue="#f2b33d" onOpen={() => {}} onMark={() => {}} />);
+    const idle = screen.getByLabelText('加入常用组 知乎');
+    expect(idle).toHaveAttribute('aria-pressed', 'false');
+    expect(idle.querySelector('svg')).toHaveAttribute('fill', 'none');
+  });
+
   it('键盘 Enter 打开', () => {
     const onOpen = vi.fn();
     render(<BookmarkCard bookmark={bookmark} hue="#f2b33d" onOpen={onOpen} />);
