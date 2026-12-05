@@ -53,6 +53,6 @@
   },
   "homepage": "https://github.com/taoweidong/smartbookmark-hub#readme",
   "engines": {
-    "node": ">=20"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0"
   }
 }

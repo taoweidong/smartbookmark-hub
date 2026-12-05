@@ -87,7 +87,7 @@ npm run dev            # Vite 开发服务器，内置示例书签（Demo 模式
 ## 🛠 开发
 
 ```bash
-npm install            # Node 20+，无需额外全局依赖
+npm install            # Node 22.22+ / 24.15+（CI 使用 24），无需额外全局依赖
 npm run dev            # 网页预览（Demo 数据）
 npm run build          # 构建扩展产物到 dist/
 npm run typecheck      # TypeScript 严格类型检查

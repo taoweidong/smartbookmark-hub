@@ -12,7 +12,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # 测试工具链（jsdom 31 / vitest 5 / undici 8）已不支持 Node 20：undici 加载时调用
+          # zlib.createZstdDecompress 会直接抛错，所有测试文件都起不来
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run typecheck
