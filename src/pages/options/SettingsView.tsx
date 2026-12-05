@@ -145,7 +145,7 @@ export function SettingsView({ requestConfirm }: { requestConfirm(request: Confi
           <ul className="space-y-1.5 text-[12px] text-text-dim">
             <li className="flex gap-2">
               <span className="mt-[6px] h-[5px] w-[5px] shrink-0 rounded-full bg-ok" aria-hidden="true" />
-              设置、页签与标签保存在 chrome.storage.local。
+              设置、页签、常用网站组与标签保存在 chrome.storage.local。
             </li>
             <li className="flex gap-2">
               <span className="mt-[6px] h-[5px] w-[5px] shrink-0 rounded-full bg-ok" aria-hidden="true" />
@@ -233,7 +233,7 @@ export function SettingsView({ requestConfirm }: { requestConfirm(request: Confi
               onClick={() =>
                 requestConfirm({
                   title: '恢复默认设置',
-                  description: '主题、页签、搜索与检测参数都会回到初始值。书签、标签和回收站保持不变。',
+                  description: '主题、页签、搜索与检测参数都会回到初始值；常用网站组会保留并归入默认页签。书签、标签和回收站保持不变。',
                   confirmLabel: '恢复默认',
                   danger: true,
                   async onConfirm() {

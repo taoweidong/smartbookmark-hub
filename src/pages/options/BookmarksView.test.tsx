@@ -1,12 +1,12 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBackend, setBackend } from '@/core/backend';
-import type { LinkHealth } from '@/core/types';
+import type { DashboardTab, LinkHealth } from '@/core/types';
 import { store } from '@/core/store';
 import { collectFolders, findNode, flattenTree } from '@/core/bookmarks';
 import { createDemoBackend } from '@/core/demoBackend';
-import { defaultSettings } from '@/core/settings';
+import { defaultSettings, loadSettings, saveSettings } from '@/core/settings';
 import { purgeAll } from '@/core/trash';
 import type { EditorTarget } from '@/ui/components/BookmarkEditor';
 import type { ConfirmRequest } from '@/ui/components/Modal';
@@ -502,5 +502,106 @@ describe('文件夹对话框与拖拽入夹（v3 S12）', () => {
     fireEvent.click(enabled);
     expect(requestConfirm).toHaveBeenCalledTimes(1);
     expect(requestConfirm.mock.calls[0][0].title).toBe('删除文件夹「工作」');
+  });
+});
+
+describe('加入常用组（管理台入口）', () => {
+  const GROUP_TABS = [
+    { id: 'tab-1', name: '工作', folderIds: [], siteGroups: [{ id: 'g1', name: '开发', bookmarkIds: [] }] },
+    { id: 'tab-2', name: '学习', folderIds: [], siteGroups: [{ id: 'g2', name: '课程', bookmarkIds: [] }] },
+  ];
+
+  async function setup(tabs: DashboardTab[] = GROUP_TABS) {
+    setBackend(
+      createDemoBackend([
+        {
+          id: '0',
+          title: '根',
+          children: [
+            {
+              id: '1',
+              title: '书签栏',
+              children: [
+                {
+                  id: 'f1',
+                  title: '工作',
+                  parentId: '1',
+                  children: [
+                    { id: 'b1', title: '项目看板', url: 'https://kanban.example.com/', parentId: 'f1', dateAdded: 1700000001000 },
+                    { id: 'b2', title: '已下线文档', url: 'https://gone.example.com/', parentId: 'f1', dateAdded: 1700000002000 },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      ]),
+    );
+    await saveSettings({
+      dashboard: { ...defaultSettings().dashboard, seeded: true, tabs, activeTabId: 'tab-1' },
+    });
+    await store.getState().init();
+    render(<BookmarksView health={new Map()} onEdit={() => {}} requestConfirm={() => {}} />);
+    await waitFor(() => expect(screen.getByText('项目看板')).toBeInTheDocument());
+  }
+
+  const groupsOf = async (tabId: string) =>
+    (await loadSettings()).dashboard.tabs.find((tab) => tab.id === tabId)?.siteGroups ?? [];
+
+  it('行操作的星标打开弹窗，行名带页签，加入对应页签的分组后关闭', async () => {
+    await setup();
+
+    fireEvent.click(screen.getByRole('button', { name: '加入常用组 项目看板' }));
+    const dialog = screen.getByRole('dialog', { name: '加入常用组' });
+    expect(within(dialog).getByText(/「项目看板」加入常用组后/)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: /^学习 › 课程，/ }));
+    });
+
+    await waitFor(async () => expect((await groupsOf('tab-2'))[0].bookmarkIds).toEqual(['b1']));
+    expect((await groupsOf('tab-1'))[0].bookmarkIds).toEqual([]);
+    expect(screen.queryByRole('dialog', { name: '加入常用组' })).not.toBeInTheDocument();
+  });
+
+  it('批量横幅的「加入常用组…」把所选书签一次加入，并清空选择', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('button', { name: /全选/ }));
+    expect(screen.getByText('已选 2 项')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '加入常用组…' }));
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog', { name: '加入常用组' })).getByRole('button', { name: /^工作 › 开发，/ }));
+    });
+
+    await waitFor(async () => expect((await groupsOf('tab-1'))[0].bookmarkIds).toEqual(['b1', 'b2']));
+    await waitFor(() => expect(store.getState().selectedIds).toEqual([]));
+    expect(store.getState().toasts.at(-1)?.message).toBe('已将 2 条书签加入「开发」');
+  });
+
+  it('没有勾选任何行时不出现批量加入入口', async () => {
+    await setup();
+    expect(screen.queryByRole('button', { name: '加入常用组…' })).not.toBeInTheDocument();
+  });
+
+  it('已在任一常用组里的书签，行星标显示为已加入', async () => {
+    // b1（项目看板）已在「开发」里
+    await setup([{ ...GROUP_TABS[0], siteGroups: [{ id: 'g1', name: '开发', bookmarkIds: ['b1'] }] }, GROUP_TABS[1]]);
+
+    expect(screen.getByRole('button', { name: '加入常用组 项目看板' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '加入常用组 已下线文档' })).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('加入常用组后，行上的星标立即变为已加入', async () => {
+    await setup();
+    fireEvent.click(screen.getByRole('button', { name: '加入常用组 已下线文档' }));
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog', { name: '加入常用组' })).getByRole('button', { name: /^工作 › 开发，/ }));
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: '加入常用组 已下线文档' })).toHaveAttribute('aria-pressed', 'true'),
+    );
+    expect(screen.getByRole('button', { name: '加入常用组 项目看板' })).toHaveAttribute('aria-pressed', 'false');
   });
 });

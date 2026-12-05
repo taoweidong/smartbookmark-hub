@@ -11,16 +11,19 @@ import {
   CheckSquare,
   X,
   Layers,
+  Star,
   Bookmark as BookmarkIcon,
 } from 'lucide-react';
 import { bookmarkService, bookmarksInFolder, findNode } from '@/core/bookmarks';
 import { store, useApp } from '@/core/store';
+import { collectSiteGroups } from '@/core/siteGroups';
 import { formatDate } from '@/core/format';
 import { canonicalUrl, displayUrl, hostOf } from '@/core/url';
 import type { FlatBookmark, LinkHealth } from '@/core/types';
 import { SPECIAL_FOLDER_IDS } from '@/core/constants';
 import { TreeView, DRAG_MIME } from '@/ui/components/TreeView';
 import { Modal, type ConfirmRequest } from '@/ui/components/Modal';
+import { AddToSiteGroup } from '@/ui/components/AddToSiteGroup';
 import { EmptyState } from '@/ui/components/Feedback';
 import { Favicon } from '@/ui/components/Favicon';
 import { folderHue } from '@/ui/folderHue';
@@ -60,6 +63,10 @@ export function BookmarksView({
   const tree = useApp((state) => state.tree);
   const folders = useApp((state) => state.folders);
   const tags = useApp((state) => state.settings.tags);
+  // 常用网站组挂在页签上：管理台加入时列出全部页签
+  const tabs = useApp((state) => state.settings.dashboard.tabs);
+  // 已在任一页签常用组里的书签：行上的星标显示为已加入
+  const markedIds = useMemo(() => new Set(collectSiteGroups(tabs).flatMap((group) => group.bookmarkIds)), [tabs]);
   const selectedIds = useApp((state) => state.selectedIds);
   const loading = useApp((state) => state.loading);
 
@@ -69,6 +76,8 @@ export function BookmarksView({
   const [status, setStatus] = useState<StatusFilter>('all');
   const [recursive, setRecursive] = useState(true);
   const [folderDialog, setFolderDialog] = useState<{ mode: 'create' | 'rename'; id?: string; name: string } | null>(null);
+  // 要加入常用组的书签（行操作传一条，批量横幅传所选行）；非空时挂载弹窗
+  const [markRows, setMarkRows] = useState<FlatBookmark[] | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [moveTarget, setMoveTarget] = useState('1');
   const [dropIndex, setDropIndex] = useState<number | null>(null);
@@ -366,6 +375,10 @@ export function BookmarksView({
               <FolderInput size={12} aria-hidden="true" />
               移动到…
             </button>
+            <button type="button" className="btn btn-sm" onClick={() => setMarkRows(selectedRows)}>
+              <Star size={12} aria-hidden="true" />
+              加入常用组…
+            </button>
             <button
               type="button"
               className="btn btn-sm btn-danger"
@@ -494,6 +507,16 @@ export function BookmarksView({
                       <button
                         type="button"
                         className="icon-btn h-6 w-6"
+                        aria-label={`加入常用组 ${bookmark.title}`}
+                        aria-pressed={markedIds.has(bookmark.id)}
+                        title={markedIds.has(bookmark.id) ? '已在常用组，点击查看或加入其他分组' : '加入常用组'}
+                        onClick={() => setMarkRows([bookmark])}
+                      >
+                        <Star size={12} aria-hidden="true" fill={markedIds.has(bookmark.id) ? 'currentColor' : 'none'} />
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn h-6 w-6"
                         aria-label={`编辑 ${bookmark.title}`}
                         onClick={() => onEdit({ mode: 'edit', bookmark })}
                       >
@@ -570,15 +593,24 @@ export function BookmarksView({
           </>
         }
       >
-        <select className="input" aria-label="目标文件夹" value={moveTarget} onChange={(event) => setMoveTarget(event.target.value)}>
-          {folders.map((folder) => (
-            <option key={folder.id} value={folder.id}>
-              {'　'.repeat(Math.min(folder.depth, 4))}
-              {folder.path.join(' / ')}
-            </option>
-          ))}
-        </select>
-      </Modal>
+          <select className="input" aria-label="目标文件夹" value={moveTarget} onChange={(event) => setMoveTarget(event.target.value)}>
+            {folders.map((folder) => (
+              <option key={folder.id} value={folder.id}>
+                {'　'.repeat(Math.min(folder.depth, 4))}
+                {folder.path.join(' / ')}
+              </option>
+            ))}
+          </select>
+        </Modal>
+
+      {markRows && (
+        <AddToSiteGroup
+          bookmarks={markRows}
+          tabs={tabs}
+          onClose={() => setMarkRows(null)}
+          onAdded={() => store.getState().clearSelection()}
+        />
+      )}
     </div>
   );
 }
