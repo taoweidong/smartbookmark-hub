@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { Plus, Pencil, Trash2, LayoutGrid } from 'lucide-react';
+import { Plus, Pencil, Trash2, LayoutGrid, Star } from 'lucide-react';
 import { store, useApp } from '@/core/store';
 import { uid } from '@/core/format';
+import { siteGroupsOf } from '@/core/siteGroups';
 import type { DashboardTab } from '@/core/types';
 import { isSelfActivation } from '@/ui/keyboard';
 
@@ -21,15 +22,21 @@ export function TabStrip({
   const activate = (id: string) => void store.getState().updateSettings({ dashboard: { activeTabId: id } });
 
   const reorder = (targetId: string) => {
-    if (!dragId || dragId === targetId) return;
-    const tabs = [...dashboard.tabs];
-    const from = tabs.findIndex((tab) => tab.id === dragId);
-    const to = tabs.findIndex((tab) => tab.id === targetId);
-    if (from < 0 || to < 0) return;
-    const [moved] = tabs.splice(from, 1);
-    tabs.splice(to, 0, moved);
-    void store.getState().updateSettings({ dashboard: { tabs } });
+    if (!dragId) return;
+    const sourceId = dragId;
+    // 先结束本次拖拽：写盘是异步的，dragId 若留到写完再清，期间的下一次拖拽会被旧值干扰
     setDragId(null);
+    if (sourceId === targetId) return;
+    // 变换基于队列里的最新页签：连续两次拖拽时，第二次接着第一次的结果排，不会把前一次冲掉
+    void store.getState().updateTabs((tabs) => {
+      const from = tabs.findIndex((tab) => tab.id === sourceId);
+      const to = tabs.findIndex((tab) => tab.id === targetId);
+      if (from < 0 || to < 0) return tabs;
+      const next = [...tabs];
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
+      return next;
+    });
   };
 
   return (
@@ -37,6 +44,9 @@ export function TabStrip({
       {dashboard.tabs.map((tab) => {
         const active = tab.id === dashboard.activeTabId;
         const count = tab.folderIds.filter((id) => folders.some((folder) => folder.id === id)).length;
+        const groupCount = siteGroupsOf(tab).length;
+        // 只配了网站组、没选文件夹的页签，「0 个文件夹」是噪音：改用星标角标给出分组数
+        const showFolders = count > 0 || groupCount === 0;
         return (
           <div
             key={tab.id}
@@ -62,11 +72,21 @@ export function TabStrip({
               color: active ? 'var(--text)' : 'var(--text-faint)',
               opacity: dragId === tab.id ? 0.4 : 1,
             }}
-            title={`${tab.name} · ${count} 个文件夹（双击重命名，可拖拽排序）`}
+            title={`${tab.name} · ${count} 个文件夹${groupCount ? ` · ${groupCount} 个常用网站组` : ''}（双击重命名，可拖拽排序）`}
           >
             <LayoutGrid size={10} aria-hidden="true" style={{ color: active ? 'var(--accent)' : undefined }} />
             {tab.name}
-            <span className="mono text-[10px] opacity-70">{count}</span>
+            {showFolders && <span className="mono text-[10px] opacity-70">{count}</span>}
+            {groupCount > 0 && (
+              <span
+                className="mono inline-flex items-center gap-0.5 text-[10px] opacity-70"
+                aria-label={`${groupCount} 个常用网站组`}
+                title={`${groupCount} 个常用网站组`}
+              >
+                <Star size={8} aria-hidden="true" />
+                {groupCount}
+              </span>
+            )}
             {active && (
               <span className="ml-0.5 flex items-center gap-0.5">
                 <button

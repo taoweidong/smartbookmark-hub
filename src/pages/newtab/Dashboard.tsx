@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, FolderOpen, ChevronDown, SlidersHorizontal } from 'lucide-react';
+import { ExternalLink, FolderOpen, ChevronDown, SlidersHorizontal, Star } from 'lucide-react';
 import { bookmarksInFolder, type FolderInfo } from '@/core/bookmarks';
-import { store, useApp } from '@/core/store';
-import type { FlatBookmark, LinkHealth, Settings } from '@/core/types';
+import { useApp } from '@/core/store';
+import type { FlatBookmark, LinkHealth, Settings, SiteGroup } from '@/core/types';
 import { canonicalUrl, hostOf } from '@/core/url';
 import { BookmarkCard } from '@/ui/components/BookmarkCard';
 import { EmptyState, SkeletonCards } from '@/ui/components/Feedback';
-import { openWithFeedback } from '@/ui/openWithFeedback';
+import { openBatchWithFeedback, openWithFeedback } from '@/ui/openWithFeedback';
 import { folderHue } from '@/ui/folderHue';
 import { FolderRail } from './FolderRail';
+import { SiteGroups, type ManageField } from './SiteGroups';
 
 function sortItems(items: FlatBookmark[], sort: Settings['dashboard']['sort']): FlatBookmark[] {
   const copy = [...items];
@@ -29,11 +30,17 @@ export function Dashboard({
   health,
   onPickFolders,
   onEdit,
+  sites,
+  onMark,
 }: {
   folderIds: string[];
   health: Map<string, LinkHealth>;
   onPickFolders(): void;
   onEdit(bookmark: FlatBookmark): void;
+  /** 当前页签的常用网站组接线；不传则不渲染该区域（空态也只给「选择文件夹」） */
+  sites?: { tabId: string; groups: SiteGroup[]; onManage(groupId?: string, field?: ManageField): void };
+  /** 传入后文件夹卡片操作区出现「加入常用组」 */
+  onMark?(bookmark: FlatBookmark): void;
 }) {
   const tree = useApp((state) => state.tree);
   const folders = useApp((state) => state.folders);
@@ -52,6 +59,9 @@ export function Dashboard({
         items: sortItems(bookmarksInFolder(tree, folder.id), dashboard.sort),
       }));
   }, [folderIds, folders, tree, dashboard.sort]);
+
+  // 已在当前页签任一常用组里的书签：卡片上的星标显示为已加入
+  const markedIds = useMemo(() => new Set(sites?.groups.flatMap((group) => group.bookmarkIds)), [sites]);
 
   useEffect(() => {
     if (!sections.length) return;
@@ -85,17 +95,27 @@ export function Dashboard({
     );
   }
 
-  if (!sections.length) {
+  const hasSites = Boolean(sites?.groups.length);
+
+  if (!sections.length && !hasSites) {
     return (
       <EmptyState
         icon={<SlidersHorizontal size={22} aria-hidden="true" />}
         title="这个页签还没有选择文件夹"
-        description="勾选浏览器里常用的书签文件夹，它们会按分组展示在这里。原生收藏夹的结构不会被改动。"
+        description="勾选浏览器里常用的书签文件夹，它们会按分组展示在这里；也可以把常用网站标记成网站组，固定显示在页面顶部。原生收藏夹的结构不会被改动。"
         action={
-          <button type="button" className="btn btn-primary" onClick={onPickFolders}>
-            <FolderOpen size={14} aria-hidden="true" />
-            选择文件夹
-          </button>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <button type="button" className="btn btn-primary" onClick={onPickFolders}>
+              <FolderOpen size={14} aria-hidden="true" />
+              选择文件夹
+            </button>
+            {sites && (
+              <button type="button" className="btn" onClick={() => sites.onManage()}>
+                <Star size={14} aria-hidden="true" />
+                新建常用网站组
+              </button>
+            )}
+          </div>
         }
       />
     );
@@ -105,9 +125,13 @@ export function Dashboard({
 
   return (
     <div className="flex gap-6 px-4 pb-5 pt-3 lg:px-6">
-      <FolderRail folders={sections.map((section) => section.folder)} activeId={activeId} total={total} onJump={jump} />
+      {/* 只有网站组、没有文件夹分区时，左侧导航无事可跳，不渲染 */}
+      {sections.length > 0 && (
+        <FolderRail folders={sections.map((section) => section.folder)} activeId={activeId} total={total} onJump={jump} />
+      )}
 
       <div className="min-w-0 flex-1 space-y-7">
+        {sites && <SiteGroups tabId={sites.tabId} groups={sites.groups} cardSize={dashboard.cardSize} onManage={sites.onManage} />}
         {sections.map(({ folder, items }) => {
           const hue = folderHue(folder.id);
           const isExpanded = expanded.has(folder.id);
@@ -133,13 +157,7 @@ export function Dashboard({
                   type="button"
                   className="btn btn-sm btn-ghost shrink-0"
                   disabled={!items.length}
-                  onClick={() => {
-                    for (const item of items.slice(0, 10)) void openWithFeedback(item.url);
-                    store.getState().pushToast({
-                      message: `已在新标签页打开 ${Math.min(10, items.length)} 个链接`,
-                      tone: 'info',
-                    });
-                  }}
+                  onClick={() => openBatchWithFeedback(items)}
                 >
                   <ExternalLink size={11} aria-hidden="true" />
                   批量打开
@@ -160,6 +178,8 @@ export function Dashboard({
                         status={health.get(canonicalUrl(bookmark.url))?.status}
                         onOpen={open}
                         onEdit={onEdit}
+                        onMark={onMark}
+                        marked={markedIds.has(bookmark.id)}
                       />
                     ))}
                   </div>

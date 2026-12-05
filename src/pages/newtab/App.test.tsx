@@ -3,9 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBackend, setBackend } from '@/core/backend';
 import { createDemoBackend } from '@/core/demoBackend';
 import { SETTINGS_KEY } from '@/core/constants';
-import { defaultSettings } from '@/core/settings';
+import { defaultSettings, loadSettings, saveSettings } from '@/core/settings';
 import { store } from '@/core/store';
-import type { BookmarkNode, DashboardTab, Settings } from '@/core/types';
+import type { BookmarkNode, DashboardTab, Settings, SiteGroup } from '@/core/types';
 import App from './App';
 
 function seedTree(): BookmarkNode[] {
@@ -192,6 +192,204 @@ describe('newtab App 首屏空间与视图栏', () => {
   });
 });
 
+describe('newtab App 常用网站组', () => {
+  // b3（MDN）在学习文件夹 f2 里，不在当前页签所选的 f1 中：适合验证「组内书签计入已展示」
+  const GROUPS: SiteGroup[] = [{ id: 'g1', name: '常用站点', bookmarkIds: ['b3'] }];
+
+  it('页签行提供「管理常用网站组」入口', async () => {
+    await renderApp();
+    expect(screen.getByRole('button', { name: '管理常用网站组' })).toBeInTheDocument();
+  });
+
+  it('有网站组时概览摘要显示分组数，组内书签计入已展示', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: ['f1'], siteGroups: GROUPS }] });
+    await renderApp();
+
+    const overview = screen.getByRole('group', { name: '首页概览' });
+    expect(overview.textContent).toMatch(/1 网站组/);
+    expect(overview.textContent).toMatch(/3 书签/);
+    expect(screen.queryByRole('button', { name: /其余/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '常用站点' })).toBeInTheDocument();
+  });
+
+  it('没有网站组时概览摘要保持原有形态，不出现分组数', async () => {
+    await renderApp();
+
+    const overview = screen.getByRole('group', { name: '首页概览' });
+    expect(overview.textContent).not.toMatch(/网站组/);
+    expect(screen.queryByRole('heading', { name: '常用站点' })).not.toBeInTheDocument();
+  });
+
+  it('组内成员已在所选文件夹里时不重复计数', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: ['f1'], siteGroups: [{ ...GROUPS[0], bookmarkIds: ['b1', 'b3'] }] }] });
+    await renderApp();
+
+    expect(screen.getByRole('group', { name: '首页概览' }).textContent).toMatch(/3 书签/);
+    expect(screen.queryByRole('button', { name: /其余/ })).not.toBeInTheDocument();
+  });
+
+  it('组内书签被删除后不再计入已展示', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: ['f1'], siteGroups: [{ ...GROUPS[0], bookmarkIds: ['deleted', 'b3'] }] }] });
+    await renderApp();
+
+    expect(screen.getByRole('group', { name: '首页概览' }).textContent).toMatch(/3 书签/);
+  });
+
+  it('页签只有网站组时直接展示磁贴，不出现文件夹空态', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: [], siteGroups: GROUPS }] });
+    await renderApp();
+
+    expect(screen.queryByText('这个页签还没有选择文件夹')).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '常用站点' })).toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: '页签内的文件夹' })).not.toBeInTheDocument();
+  });
+
+  it('点击磁贴在新标签页打开，首页不被替换', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: ['f1'], siteGroups: GROUPS }] });
+    await renderApp();
+    const openUrl = vi.spyOn(getBackend(), 'openUrl').mockResolvedValue(undefined);
+
+    await click(screen.getByRole('region', { name: '常用站点' }).querySelector('[aria-label="打开 MDN"]')!);
+
+    expect(openUrl).toHaveBeenCalledWith('https://developer.mozilla.org/', 'newTab');
+  });
+
+  it('删除页签的确认框写明会一并移除其网站组', async () => {
+    await seedSettings({ tabs: [...TWO_TABS.map((tab) => (tab.id === 'tab-1' ? { ...tab, siteGroups: GROUPS } : tab))] });
+    await renderApp();
+
+    await click(screen.getByRole('button', { name: '删除页签 工作' }));
+
+    expect(screen.getByRole('dialog', { name: '删除页签「工作」' }).textContent).toContain('含其中的 1 个常用网站组');
+  });
+
+  it('空页签的空态提供「新建常用网站组」入口', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: [] }] });
+    await renderApp();
+
+    expect(screen.getByText('这个页签还没有选择文件夹')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '新建常用网站组' })).toBeInTheDocument();
+  });
+
+  it('页签行入口打开管理弹窗；分区头的编辑入口带上对应分组', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: [], siteGroups: GROUPS }] });
+    await renderApp();
+
+    await click(screen.getByRole('button', { name: '管理常用网站组' }));
+    const dialog = screen.getByRole('dialog', { name: '常用网站组' });
+    expect(within(dialog).getByText(/网站组固定显示在首页「工作」页签顶部/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /^常用站点/ })).toHaveAttribute('aria-current', 'true');
+
+    await click(screen.getByRole('button', { name: '关闭' }));
+    expect(screen.queryByRole('dialog', { name: '常用网站组' })).not.toBeInTheDocument();
+
+    await click(within(screen.getByRole('region', { name: '常用站点' })).getByRole('button', { name: '编辑分组 常用站点' }));
+    expect(screen.getByLabelText('分组名称')).toHaveValue('常用站点');
+    expect(screen.getByLabelText('分组名称')).toHaveFocus();
+  });
+
+  it('「添加网站」入口打开管理弹窗并直接聚焦搜索框', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: [], siteGroups: GROUPS }] });
+    await renderApp();
+
+    await click(within(screen.getByRole('region', { name: '常用站点' })).getByRole('button', { name: '添加网站' }));
+
+    expect(screen.getByLabelText('分组名称')).toHaveValue('常用站点');
+    expect(screen.getByLabelText('搜索书签')).toHaveFocus();
+  });
+
+  it('管理弹窗关闭后焦点回到触发它的入口', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: [] }] });
+    await renderApp();
+    const entry = screen.getByRole('button', { name: '新建常用网站组' });
+    entry.focus();
+
+    await click(entry);
+    expect(screen.getByLabelText('新分组名称')).toHaveFocus();
+
+    await click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('dialog', { name: '常用网站组' })).not.toBeInTheDocument();
+    expect(entry).toHaveFocus();
+  });
+
+  it('在管理弹窗里新建分组并保存后，首页立即出现该分组分区', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: [] }] });
+    await renderApp();
+
+    await click(screen.getByRole('button', { name: '管理常用网站组' }));
+    fireEvent.change(screen.getByLabelText('新分组名称'), { target: { value: '开发常用' } });
+    await click(screen.getByRole('button', { name: '新建' }));
+    await click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() =>
+      expect(dashboard().tabs[0].siteGroups).toEqual([expect.objectContaining({ name: '开发常用', bookmarkIds: [] })]),
+    );
+    expect(screen.queryByRole('dialog', { name: '常用网站组' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '开发常用' })).toBeInTheDocument();
+    expect(screen.getByRole('group', { name: '首页概览' }).textContent).toMatch(/1 网站组/);
+  });
+
+  it('卡片上的「加入常用组」把书签加进当前页签的分组，磁贴立即出现', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: ['f1'], siteGroups: [{ ...GROUPS[0], bookmarkIds: [] }] }] });
+    await renderApp();
+
+    await click(screen.getByRole('button', { name: '加入常用组 周报文档' }));
+    const dialog = screen.getByRole('dialog', { name: '加入常用组' });
+    expect(within(dialog).getByText(/「周报文档」加入常用组后/)).toBeInTheDocument();
+
+    await click(within(dialog).getByRole('button', { name: /^常用站点，/ }));
+
+    await waitFor(() => expect(dashboard().tabs[0].siteGroups?.[0].bookmarkIds).toEqual(['b2']));
+    expect(screen.queryByRole('dialog', { name: '加入常用组' })).not.toBeInTheDocument();
+    expect(within(screen.getByRole('region', { name: '常用站点' })).getByLabelText('打开 周报文档')).toBeInTheDocument();
+    // 卡片上的星标随之变为已加入
+    await waitFor(() => expect(screen.getByRole('button', { name: '加入常用组 周报文档' })).toHaveAttribute('aria-pressed', 'true'));
+  });
+
+  it('星标入口只列当前页签的分组', async () => {
+    await seedSettings({
+      tabs: [
+        { id: 'tab-1', name: '工作', folderIds: ['f1'], siteGroups: [{ ...GROUPS[0], bookmarkIds: [] }] },
+        { id: 'tab-2', name: '学习', folderIds: ['f2'], siteGroups: [{ id: 'g2', name: '课程', bookmarkIds: [] }] },
+      ],
+    });
+    await renderApp();
+
+    await click(screen.getByRole('button', { name: '加入常用组 周报文档' }));
+
+    const dialog = screen.getByRole('dialog', { name: '加入常用组' });
+    expect(within(dialog).getByRole('button', { name: /^常用站点，/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /课程/ })).not.toBeInTheDocument();
+  });
+
+  it('当前页签还没有分组时，星标入口可直接新建分组并加入', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: ['f1'] }] });
+    await renderApp();
+
+    await click(screen.getByRole('button', { name: '加入常用组 项目看板' }));
+    fireEvent.change(screen.getByLabelText('新分组名称'), { target: { value: '开发常用' } });
+    await click(screen.getByRole('button', { name: '创建并加入' }));
+
+    await waitFor(() =>
+      expect(dashboard().tabs[0].siteGroups).toEqual([expect.objectContaining({ name: '开发常用', bookmarkIds: ['b1'] })]),
+    );
+    expect(screen.getByRole('heading', { name: '开发常用' })).toBeInTheDocument();
+  });
+
+  it('只有网站组的页签在页签条上显示星标分组数，而不是 0', async () => {
+    await seedSettings({ tabs: [{ id: 'tab-1', name: '工作', folderIds: [], siteGroups: GROUPS }] });
+    await renderApp();
+
+    const tab = screen.getByRole('tab', { name: /工作/ });
+    expect(within(tab).getByLabelText('1 个常用网站组')).toHaveTextContent('1');
+    expect(within(tab).queryByText('0')).not.toBeInTheDocument();
+    // 概览条同理：只有网站组时不再写「0 文件夹」
+    const overview = screen.getByRole('group', { name: '首页概览' }).textContent;
+    expect(overview).toMatch(/1 网站组/);
+    expect(overview).not.toMatch(/0 文件夹/);
+  });
+});
+
 describe('newtab App hash intent', () => {
   it('#q= 会解码查询词、自动搜索并聚焦输入框', async () => {
     vi.useFakeTimers();
@@ -368,6 +566,25 @@ describe('newtab App 页签管理', () => {
     expect(dashboard().activeTabId).toBe('tab-2');
     expect(screen.queryByRole('dialog', { name: '删除页签「工作」' })).not.toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /学习/ })).toHaveAttribute('aria-selected', 'true');
+  });
+
+  it('确认框打开期间别处改过的页签不会被删除操作覆盖', async () => {
+    // 确认框打开后 onConfirm 仍拿着打开那一刻的页签快照：若整体覆盖写回，
+    // 期间在管理台（另一个页面）加进网站组的改动会被冲掉
+    await seedSettings({ tabs: TWO_TABS });
+    await renderApp();
+    await click(screen.getByRole('button', { name: '删除页签 工作' }));
+
+    const added: SiteGroup = { id: 'g1', name: '课程', bookmarkIds: ['b3'] };
+    await act(async () => {
+      await saveSettings({ dashboard: { tabs: [{ ...TWO_TABS[1], siteGroups: [added] }] } });
+      store.setState({ settings: await loadSettings() });
+    });
+    await click(screen.getByRole('button', { name: '删除页签' }));
+
+    await waitFor(() => expect(dashboard().tabs.map((tab) => tab.id)).toEqual(['tab-2']));
+    expect(dashboard().tabs[0].siteGroups).toEqual([added]);
+    expect((await getBackend().storageGet<Settings>(SETTINGS_KEY))?.dashboard.tabs[0].siteGroups).toEqual([added]);
   });
 });
 

@@ -5,7 +5,7 @@ import { collectFolders } from '@/core/bookmarks';
 import { defaultSettings } from '@/core/settings';
 import { getBackend } from '@/core/backend';
 import { canonicalUrl } from '@/core/url';
-import type { BookmarkNode } from '@/core/types';
+import type { BookmarkNode, FlatBookmark } from '@/core/types';
 import { BackgroundLayer } from './BackgroundLayer';
 import { Dashboard } from './Dashboard';
 
@@ -205,9 +205,11 @@ describe('Dashboard 排序 / 布局 / 批量打开 / 健康透传 / 滚动联动
     unmount();
 
     seedStore({ folderIds: ['f1'], cardSize: 'lg' });
-    render(<Dashboard folderIds={['f1']} health={new Map()} onPickFolders={() => {}} onEdit={() => {}} />);
+    // 每次渲染各自的 unmount：复用上一次的只会对已卸载的根再卸一次，组件仍挂着，
+    // 下一步 seedStore 改 store 时就会在 act 之外触发更新
+    const large = render(<Dashboard folderIds={['f1']} health={new Map()} onPickFolders={() => {}} onEdit={() => {}} />);
     expect(grid().style.gridTemplateColumns).toBe('repeat(auto-fill, minmax(288px, 1fr))');
-    unmount();
+    large.unmount();
 
     seedStore({ folderIds: ['f1'], layout: 'list' });
     render(<Dashboard folderIds={['f1']} health={new Map()} onPickFolders={() => {}} onEdit={() => {}} />);
@@ -319,6 +321,73 @@ describe('Dashboard 排序 / 布局 / 批量打开 / 健康透传 / 滚动联动
     fireEvent.click(item);
     expect(item.getAttribute('data-active')).toBe('true');
     expect(document.getElementById('folder-f1')).not.toBeNull();
+  });
+});
+
+describe('Dashboard 常用网站组接线', () => {
+  const SITES = { tabId: 'tab-default', groups: [{ id: 'g1', name: '常用站点', bookmarkIds: ['b2'] }], onManage: vi.fn() };
+
+  it('网站组分区渲染在文件夹分区之上', () => {
+    seedStore({ folderIds: ['f1'] });
+    render(<Dashboard folderIds={['f1']} health={new Map()} onPickFolders={() => {}} onEdit={() => {}} sites={SITES} />);
+
+    const headings = screen.getAllByRole('heading', { level: 2 }).map((node) => node.textContent);
+    expect(headings).toEqual(['常用站点', '工作']);
+    expect(within(screen.getByRole('region', { name: '常用站点' })).getByLabelText('打开 周报文档')).toBeInTheDocument();
+  });
+
+  it('只有网站组、未选文件夹时不显示空态，也不渲染文件夹导航', () => {
+    seedStore();
+    render(<Dashboard folderIds={[]} health={new Map()} onPickFolders={() => {}} onEdit={() => {}} sites={SITES} />);
+
+    expect(screen.queryByText('这个页签还没有选择文件夹')).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: '页签内的文件夹' })).not.toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '常用站点' })).toBeInTheDocument();
+    expect(screen.getByLabelText('打开 周报文档')).toBeInTheDocument();
+  });
+
+  it('空态同时提供「选择文件夹」与「新建常用网站组」两个入口', () => {
+    seedStore();
+    const onPickFolders = vi.fn();
+    const onManage = vi.fn();
+    render(
+      <Dashboard folderIds={[]} health={new Map()} onPickFolders={onPickFolders} onEdit={() => {}} sites={{ ...SITES, groups: [], onManage }} />,
+    );
+
+    expect(screen.getByText('这个页签还没有选择文件夹')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /选择文件夹/ }));
+    expect(onPickFolders).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '新建常用网站组' }));
+    expect(onManage).toHaveBeenCalledWith();
+  });
+
+  it('不传 sites 时保持原行为：空态只有「选择文件夹」', () => {
+    seedStore();
+    render(<Dashboard folderIds={[]} health={new Map()} onPickFolders={() => {}} onEdit={() => {}} />);
+
+    expect(screen.getByText('这个页签还没有选择文件夹')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '新建常用网站组' })).not.toBeInTheDocument();
+  });
+
+  it('传入 onMark 时文件夹卡片出现「加入常用组」并回调该书签', () => {
+    seedStore({ folderIds: ['f1'] });
+    const onMark = vi.fn<(bookmark: FlatBookmark) => void>();
+    render(<Dashboard folderIds={['f1']} health={new Map()} onPickFolders={() => {}} onEdit={() => {}} onMark={onMark} />);
+
+    fireEvent.click(screen.getByRole('button', { name: '加入常用组 项目看板' }));
+
+    expect(onMark).toHaveBeenCalledWith(expect.objectContaining({ id: 'b1' }));
+  });
+
+  it('已在网站组里的书签，卡片星标显示为已加入', () => {
+    seedStore({ folderIds: ['f1'] });
+    // SITES 的分组里只有 b2（周报文档）
+    render(
+      <Dashboard folderIds={['f1']} health={new Map()} onPickFolders={() => {}} onEdit={() => {}} onMark={() => {}} sites={SITES} />,
+    );
+
+    expect(screen.getByRole('button', { name: '加入常用组 周报文档' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: '加入常用组 项目看板' })).toHaveAttribute('aria-pressed', 'false');
   });
 });
 

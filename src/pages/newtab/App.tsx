@@ -10,13 +10,17 @@ import {
   SlidersHorizontal,
   ChevronDown,
   FolderCog,
+  Star,
 } from 'lucide-react';
 import { getBackend } from '@/core/backend';
+import { bookmarksInFolder } from '@/core/bookmarks';
 import { formatCount, greeting, weekdayLabel } from '@/core/format';
+import { siteGroupsOf } from '@/core/siteGroups';
 import { activeTab, store, useApp } from '@/core/store';
 import { canonicalUrl } from '@/core/url';
 import type { DashboardTab, FlatBookmark } from '@/core/types';
 import { Brand } from '@/ui/components/Brand';
+import { AddToSiteGroup } from '@/ui/components/AddToSiteGroup';
 import { SearchBox } from '@/ui/components/SearchBox';
 import { ThemeToggle } from '@/ui/components/ThemeToggle';
 import { Toasts } from '@/ui/components/Toasts';
@@ -31,6 +35,8 @@ import { BackgroundLayer } from './BackgroundLayer';
 import { TabStrip, makeTab } from './TabStrip';
 import { DisplayControls } from './DisplayControls';
 import { Dashboard } from './Dashboard';
+import { SiteGroupManager } from './SiteGroupManager';
+import type { ManageField } from './SiteGroups';
 
 function readHash(): { query: string; focus: boolean } {
   const hash = window.location.hash.replace(/^#/, '');
@@ -73,6 +79,7 @@ export default function App() {
 
   const settings = useApp((state) => state.settings);
   const folders = useApp((state) => state.folders);
+  const tree = useApp((state) => state.tree);
   const flat = useApp((state) => state.flat);
   const totalCount = useApp((state) => state.totalCount);
   const demo = useApp((state) => state.demo);
@@ -83,6 +90,11 @@ export default function App() {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerIds, setPickerIds] = useState<string[]>([]);
   const [tabDialog, setTabDialog] = useState<{ mode: 'add' | 'rename'; id?: string; name: string } | null>(null);
+  const [groupManager, setGroupManager] = useState<{ open: boolean; focusGroupId?: string; focusField?: ManageField }>({
+    open: false,
+  });
+  // 卡片星标要加入常用组的书签；非空时挂载「加入常用组」弹窗
+  const [markTarget, setMarkTarget] = useState<FlatBookmark | null>(null);
   const [confirm, setConfirm] = useState<ConfirmRequest | null>(null);
   const [editor, setEditor] = useState<EditorTarget>(null);
   const safeDelete = useSafeDelete(setConfirm);
@@ -108,6 +120,17 @@ export default function App() {
     () => (tab?.folderIds ?? []).filter((id) => folders.some((folder) => folder.id === id)),
     [tab, folders],
   );
+  const siteGroups = useMemo(() => (tab ? siteGroupsOf(tab) : []), [tab]);
+
+  // 本页展示的书签 = 所选文件夹（含子文件夹）里的书签 ∪ 网站组里仍存在的成员；
+  // 同一条书签既在文件夹里又被标记进网站组时只算一次，否则「其余 N 条」会少报
+  const shownIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const id of folderIds) for (const item of bookmarksInFolder(tree, id)) ids.add(item.id);
+    const existing = new Set(flat.map((item) => item.id));
+    for (const group of siteGroups) for (const bookmarkId of group.bookmarkIds) if (existing.has(bookmarkId)) ids.add(bookmarkId);
+    return ids;
+  }, [tree, folderIds, flat, siteGroups]);
 
   const stats = useMemo(() => {
     const week = Date.now() - 7 * 86_400_000;
@@ -120,9 +143,9 @@ export default function App() {
       known += 1;
       if (entry.status === 'ok') ok += 1;
     }
-    const shown = folderIds.reduce((sum, id) => sum + (folders.find((folder) => folder.id === id)?.totalCount ?? 0), 0);
-    return { recent, known, ok, shown, rate: known ? Math.round((ok / known) * 100) : null };
-  }, [flat, health, folderIds, folders]);
+    const rate = known ? Math.round((ok / known) * 100) : null;
+    return { recent, known, ok, shown: shownIds.size, rate };
+  }, [flat, health, shownIds]);
 
   const toggleViewBar = () => void store.getState().updateSettings({ dashboard: { viewBarOpen: !viewBarOpen } });
 
@@ -131,12 +154,12 @@ export default function App() {
     setPickerOpen(true);
   };
 
+  // 页签相关的写入一律走 updateTabs 队列变换：基于存储里的最新页签，
+  // 不会拿组件（或确认框闭包）里的旧快照整体覆盖，冲掉期间别处的改动
   const savePicker = () => {
     if (!tab) return;
-    const tabs = settings.dashboard.tabs.map((item) =>
-      item.id === tab.id ? { ...item, folderIds: pickerIds } : item,
-    );
-    void store.getState().updateSettings({ dashboard: { tabs } });
+    const tabId = tab.id;
+    void store.getState().updateTabs((tabs) => tabs.map((item) => (item.id === tabId ? { ...item, folderIds: pickerIds } : item)));
     setPickerOpen(false);
     store.getState().pushToast({ message: `「${tab.name}」现在展示 ${pickerIds.length} 个文件夹`, tone: 'success' });
   };
@@ -147,31 +170,31 @@ export default function App() {
     if (!name) return;
     if (tabDialog.mode === 'add') {
       const created = makeTab(name);
-      void store.getState().updateSettings({
-        dashboard: { tabs: [...settings.dashboard.tabs, created], activeTabId: created.id },
-      });
+      void store.getState().updateTabs((tabs) => [...tabs, created], { activeTabId: created.id });
       setPickerIds([]);
       setPickerOpen(true);
     } else {
-      const tabs = settings.dashboard.tabs.map((item) =>
-        item.id === tabDialog.id ? { ...item, name } : item,
-      );
-      void store.getState().updateSettings({ dashboard: { tabs } });
+      const tabId = tabDialog.id ?? '';
+      void store.getState().updateTabs((tabs) => tabs.map((item) => (item.id === tabId ? { ...item, name } : item)));
     }
     setTabDialog(null);
   };
 
   const deleteTab = (target: DashboardTab) => {
+    const groupCount = siteGroupsOf(target).length;
     setConfirm({
       title: `删除页签「${target.name}」`,
-      description: '只移除首页页签配置，文件夹和书签都不会被删除。',
+      description: groupCount
+        ? `只移除首页页签配置（含其中的 ${groupCount} 个常用网站组），文件夹和书签都不会被删除。`
+        : '只移除首页页签配置，文件夹和书签都不会被删除。',
       confirmLabel: '删除页签',
       danger: true,
       onConfirm() {
-        const tabs = settings.dashboard.tabs.filter((item) => item.id !== target.id);
-        void store.getState().updateSettings({
-          dashboard: { tabs, activeTabId: tabs[0]?.id ?? '' },
-        });
+        void store.getState().updateTabs(
+          (tabs) => tabs.filter((item) => item.id !== target.id),
+          // 激活项随页签数组同一次落盘，不会出现「激活项指向已删页签」的中间态
+          (tabs) => ({ activeTabId: tabs[0]?.id ?? '' }),
+        );
       },
     });
   };
@@ -225,6 +248,16 @@ export default function App() {
                 className={`transition-transform duration-200 ${viewBarOpen ? 'rotate-180' : ''}`}
               />
             </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              aria-label="管理常用网站组"
+              title="把常用网站标记成组，固定显示在本页签顶部"
+              onClick={() => setGroupManager({ open: true })}
+            >
+              <Star size={12} aria-hidden="true" />
+              <span className="hidden sm:inline">网站组</span>
+            </button>
             <button type="button" className="btn btn-sm btn-primary" onClick={openPicker}>
               <FolderCog size={12} aria-hidden="true" />
               选择文件夹
@@ -252,8 +285,19 @@ export default function App() {
             <span className="hidden h-3.5 w-px bg-line-strong sm:block" aria-hidden="true" />
             <span className="flex items-center gap-1.5 text-[12px] text-text-faint">
               <span className="font-semibold text-text-dim">{tab?.name ?? '常用'}</span>
-              <span className="mono text-text">{folderIds.length}</span> 文件夹
-              <span className="text-line-strong" aria-hidden="true">·</span>
+              {siteGroups.length > 0 && (
+                <>
+                  <span className="mono text-text">{siteGroups.length}</span> 网站组
+                  <span className="text-line-strong" aria-hidden="true">·</span>
+                </>
+              )}
+              {/* 只有网站组、没选文件夹时，「0 文件夹」是噪音，与页签条的处理保持一致 */}
+              {(folderIds.length > 0 || siteGroups.length === 0) && (
+                <>
+                  <span className="mono text-text">{folderIds.length}</span> 文件夹
+                  <span className="text-line-strong" aria-hidden="true">·</span>
+                </>
+              )}
               <span className="mono text-text">{stats.shown}</span> 书签
             </span>
             {remaining > 0 && (
@@ -320,7 +364,18 @@ export default function App() {
           )}
         </div>
 
-        <Dashboard folderIds={folderIds} health={health} onPickFolders={openPicker} onEdit={editBookmark} />
+        <Dashboard
+          folderIds={folderIds}
+          health={health}
+          onPickFolders={openPicker}
+          onEdit={editBookmark}
+          onMark={setMarkTarget}
+          sites={{
+            tabId: tab?.id ?? '',
+            groups: siteGroups,
+            onManage: (groupId, focusField) => setGroupManager({ open: true, focusGroupId: groupId, focusField }),
+          }}
+        />
 
         <footer className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-line px-4 py-3 text-[11px] text-text-faint lg:px-6">
           <span className="mono">Ctrl/⌘ + K 聚焦搜索</span>
@@ -380,6 +435,23 @@ export default function App() {
           }}
         />
       </Modal>
+
+      {/* 按 open 条件挂载：管理弹窗在挂载时拷贝草稿，关闭即丢弃 */}
+      {groupManager.open && (
+        <SiteGroupManager
+          open
+          tabId={tab?.id ?? ''}
+          tabName={tab?.name ?? '常用'}
+          focusGroupId={groupManager.focusGroupId}
+          focusField={groupManager.focusField}
+          onClose={() => setGroupManager({ open: false })}
+        />
+      )}
+
+      {/* 首页的星标入口只认当前页签：书签就显示在这个页签里，不必再选页签 */}
+      {markTarget && tab && (
+        <AddToSiteGroup bookmarks={[markTarget]} tabs={[tab]} onClose={() => setMarkTarget(null)} />
+      )}
 
       <BookmarkEditor
         target={editor}

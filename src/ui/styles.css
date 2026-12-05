@@ -531,6 +531,132 @@ html.light .aurora-layer {
   transform: none;
 }
 
+/* 常用网站组：分区标题可拖拽调序，磁贴比书签卡片紧凑（favicon 为主） */
+.site-group {
+  border-radius: 10px;
+  transition: background 160ms ease, box-shadow 160ms ease;
+}
+
+.site-group[data-drop-target="true"] {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.site-group-header {
+  cursor: grab;
+  border-radius: 6px;
+  transition: background 130ms ease, opacity 160ms ease;
+}
+
+.site-group-header:hover {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.site-group-header[data-drop-target="true"] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.site-group-header[data-dragging="true"] {
+  opacity: 0.45;
+}
+
+.site-group-grip {
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.site-group:hover .site-group-grip {
+  opacity: 1;
+}
+
+.site-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  padding: 12px 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+  text-align: center;
+  transition:
+    transform 160ms cubic-bezier(0.22, 0.8, 0.3, 1),
+    border-color 160ms ease,
+    background 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.site-tile:hover,
+.site-tile:focus-visible {
+  transform: translateY(-2px);
+  border-color: color-mix(in srgb, var(--group-hue, var(--accent)) 60%, var(--line));
+  background: var(--surface-2);
+  box-shadow: 0 12px 26px -18px rgba(0, 0, 0, 0.9);
+}
+
+.site-tile[data-dragging="true"] {
+  opacity: 0.4;
+}
+
+/* 目标磁贴只做淡淡的着色：插到哪一侧由指示条表达，避免整圈高亮压过它 */
+.site-tile[data-drop-target="true"] {
+  z-index: 1;
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+
+/* 落点指示条：拖拽中的磁贴会插到目标磁贴的哪一侧 */
+.site-tile[data-drop-side]::before,
+.site-tile[data-drop-side]::after {
+  content: '';
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
+  pointer-events: none;
+}
+
+/* 磁贴间距 8px：指示条居中画在缝里 */
+.site-tile[data-drop-side="before"]::before {
+  left: -5.5px;
+}
+
+.site-tile[data-drop-side="after"]::after {
+  right: -5.5px;
+}
+
+.site-tile .tile-actions {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.site-tile:hover .tile-actions,
+.site-tile:focus-within .tile-actions {
+  opacity: 1;
+}
+
+.site-tile-add {
+  border-style: dashed;
+  background: transparent;
+  color: var(--text-faint);
+}
+
+.site-tile-add:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+}
+
 .clamp-2 {
   display: -webkit-box;
   -webkit-line-clamp: 2;
@@ -568,6 +694,11 @@ html.light .aurora-layer {
 .tree-row[data-drop="true"] {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.tree-row:disabled {
+  cursor: default;
+  opacity: 0.55;
 }
 
 .result-row {

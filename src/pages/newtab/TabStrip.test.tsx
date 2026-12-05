@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getBackend } from '@/core/backend';
 import { collectFolders, flattenTree } from '@/core/bookmarks';
@@ -220,20 +220,47 @@ describe('TabStrip', () => {
   });
 
   it('拖拽源页签已被移除时 drop 不改动顺序', async () => {
+    await seed();
     renderStrip();
     fireEvent.dragStart(screen.getByRole('tab', { name: /工作/ }));
-    await act(async () => {
-      store.setState({
-        settings: {
-          ...store.getState().settings,
-          dashboard: { ...store.getState().settings.dashboard, tabs: [TABS[1]] },
-        },
-      });
-    });
+    // 拖到一半时源页签在别处被删掉：变换以存储里的最新页签为准，所以移除要落到存储
+    await seed({ tabs: [TABS[1]] });
     await act(async () => {
       fireEvent.drop(screen.getByRole('tab', { name: /学习/ }));
     });
     expect(tabNames()).toEqual(['学习']);
+    expect((await getBackend().storageGet<Settings>(SETTINGS_KEY))?.dashboard.tabs.map((tab) => tab.id)).toEqual(['tab-2']);
+  });
+
+  it('连续两次拖拽不互相覆盖：第二次基于第一次的结果继续重排', async () => {
+    // 不等第一次写盘完成就发起第二次。若页签写入基于组件里的快照整体覆盖，
+    // 第二次会拿旧顺序计算，把第一次的结果冲掉
+    await seed({
+      tabs: [
+        { id: 'tab-1', name: '工作', folderIds: ['f1'] },
+        { id: 'tab-2', name: '学习', folderIds: ['f2'] },
+        { id: 'tab-3', name: '娱乐', folderIds: [] },
+      ],
+    });
+    renderStrip();
+    const work = screen.getByRole('tab', { name: /工作/ });
+    const study = screen.getByRole('tab', { name: /学习/ });
+    const fun = screen.getByRole('tab', { name: /娱乐/ });
+
+    // 工作 → 娱乐 得到 [学习, 娱乐, 工作]；紧接着 学习 → 工作 应得到 [娱乐, 工作, 学习]
+    fireEvent.dragStart(work);
+    fireEvent.dragOver(fun);
+    fireEvent.drop(fun);
+    fireEvent.dragStart(study);
+    fireEvent.dragOver(work);
+    fireEvent.drop(work);
+
+    await waitFor(() => expect(tabNames()).toEqual(['娱乐', '工作', '学习']));
+    expect((await getBackend().storageGet<Settings>(SETTINGS_KEY))?.dashboard.tabs.map((tab) => tab.name)).toEqual([
+      '娱乐',
+      '工作',
+      '学习',
+    ]);
   });
 
   it('已失效的 folderIds 不计入页签数量', () => {
@@ -247,6 +274,39 @@ describe('TabStrip', () => {
     await seed({ tabs: [{ id: 'tab-1', name: '工作', folderIds: ['gone-1', 'gone-2'] }] });
     renderStrip();
     expect(screen.getByRole('tab', { name: /工作/ })).toHaveAttribute('title', '工作 · 0 个文件夹（双击重命名，可拖拽排序）');
+  });
+
+  it('有常用网站组的页签带星标角标；只有网站组时不再显示 0 个文件夹', async () => {
+    await seed({
+      tabs: [
+        {
+          id: 'tab-1',
+          name: '工作',
+          folderIds: ['f1'],
+          siteGroups: [
+            { id: 'g1', name: '开发', bookmarkIds: ['b1'] },
+            { id: 'g2', name: '设计', bookmarkIds: [] },
+          ],
+        },
+        { id: 'tab-2', name: '学习', folderIds: [], siteGroups: [{ id: 'g3', name: '课程', bookmarkIds: [] }] },
+      ],
+    });
+    renderStrip();
+
+    const work = screen.getByRole('tab', { name: /工作/ });
+    expect(work).toHaveAttribute('title', '工作 · 1 个文件夹 · 2 个常用网站组（双击重命名，可拖拽排序）');
+    expect(within(work).getByLabelText('2 个常用网站组')).toHaveTextContent('2');
+
+    const study = screen.getByRole('tab', { name: /学习/ });
+    expect(within(study).getByLabelText('1 个常用网站组')).toHaveTextContent('1');
+    expect(within(study).queryByText('0')).not.toBeInTheDocument();
+  });
+
+  it('没有常用网站组的页签保持原样，不出现星标角标', () => {
+    renderStrip();
+    const tab = screen.getByRole('tab', { name: /工作/ });
+    expect(tab).toHaveAttribute('title', '工作 · 1 个文件夹（双击重命名，可拖拽排序）');
+    expect(within(tab).queryByLabelText(/个常用网站组/)).not.toBeInTheDocument();
   });
 
   it('点击新建页签按钮触发 onAdd', async () => {
