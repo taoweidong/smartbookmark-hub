@@ -315,13 +315,183 @@ try {
     JSON.stringify(firstScreen),
   );
 
+  // ---------- 常用网站组 ----------
+  // 放在独立的「快捷」页签里验证：默认页签保持没有分组，上面的首屏预算才代表存量用户的形态
+  process.stdout.write('\n[3.5] 常用网站组：标记、排布与快速打开\n');
+  await page.getByRole('button', { name: '新建页签' }).click();
+  await page.getByRole('dialog', { name: '新建页签' }).getByLabel('页签名称').fill('快捷');
+  await page.getByRole('button', { name: '创建并选择文件夹' }).click();
+  await page.getByRole('dialog', { name: /选择文件夹/ }).getByRole('button', { name: '取消' }).click();
+  await page.getByRole('button', { name: '管理常用网站组' }).click();
+  const groupDialog = page.getByRole('dialog', { name: '常用网站组' });
+  await groupDialog.waitFor();
+  await groupDialog.getByLabel('新分组名称').fill('开发');
+  await groupDialog.getByRole('button', { name: '新建' }).click();
+  // 先按文件夹浏览（不靠搜索）：导入的文件夹挂在「备份恢复 …」目录下，按路径尾段定位选项
+  const folderSelect = groupDialog.getByLabel('按文件夹浏览');
+  const workFolder = (await folderSelect.locator('option').allTextContents()).find((text) => text.endsWith('工作'));
+  await folderSelect.selectOption({ label: workFolder });
+  await groupDialog.getByRole('checkbox', { name: /^项目看板/ }).click();
+  // 再走拼音首字母搜索（nwmj → 内网门禁），有搜索词时文件夹下拉应让位
+  await groupDialog.getByLabel('搜索书签').fill('nwmj');
+  await groupDialog.getByRole('checkbox', { name: /内网门禁/ }).click();
+  check(
+    '管理弹窗按文件夹浏览并用拼音首字母搜索加入网站',
+    (await groupDialog.getByRole('button', { name: '移除 内网门禁' }).isVisible()) &&
+      (await groupDialog.getByRole('button', { name: '移除 项目看板' }).isVisible()) &&
+      (await folderSelect.isDisabled()),
+  );
+  await groupDialog.getByRole('button', { name: '保存' }).click();
+
+  const devRegion = () => page.getByRole('region', { name: '开发', exact: true });
+  await devRegion().getByRole('button', { name: '打开 项目看板' }).waitFor();
+  check('保存后首页出现分组分区与磁贴', await devRegion().getByRole('button', { name: '打开 内网门禁' }).isVisible());
+  check('分组数计入概览摘要', (await page.getByRole('group', { name: '首页概览' }).textContent()).includes('1 网站组'));
+  // 「快捷」只配了网站组、没选文件夹：页签条用星标角标给出分组数，不再显示「0」。
+  // 页签的可访问名称带着角标文字（如「快捷 1 个常用网站组」），所以下面都用前缀匹配定位页签
+  const quickTab = page.getByRole('tab', { name: /^快捷/ });
+  check(
+    '只配网站组的页签显示星标分组数，页签条与概览条都不再显示 0',
+    (await quickTab.getByLabel('1 个常用网站组').textContent())?.trim() === '1' &&
+      (await quickTab.textContent())?.includes('0') === false &&
+      (await page.getByRole('group', { name: '首页概览' }).textContent())?.includes('0 文件夹') === false,
+  );
+
+  // 磁贴和书签卡片一样必须开新标签页：原地打开会替换掉用户正在看的首页
+  const tileOpened = context.waitForEvent('page');
+  await devRegion().getByRole('button', { name: '打开 项目看板' }).click();
+  const tileTarget = await tileOpened;
+  await tileTarget.waitForLoadState('domcontentloaded');
+  check('磁贴在新标签页打开且首页未被替换', tileTarget.url().startsWith(base) && page.url() === hub);
+  await tileTarget.close();
+
+  const tileOrder = () =>
+    devRegion()
+      .locator('.site-tile[aria-label^="打开"]')
+      .evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')));
+  const orderBefore = await tileOrder();
+  await devRegion().getByRole('button', { name: '打开 项目看板' }).dragTo(devRegion().getByRole('button', { name: '打开 内网门禁' }));
+  // 拖拽后的写盘是异步的：等首块磁贴换成被拖的那块再取顺序
+  await page
+    .waitForFunction(() => document.querySelector('.site-tile[aria-label^="打开"]')?.getAttribute('aria-label') === '打开 内网门禁', null, {
+      timeout: 5000,
+    })
+    .catch(() => {});
+  const orderDragged = await tileOrder();
+  check('拖拽磁贴调整组内顺序', orderDragged.length === 2 && orderDragged[0] !== orderBefore[0], JSON.stringify({ orderBefore, orderDragged }));
+
+  await page.reload();
+  await devRegion().getByRole('button', { name: '打开 项目看板' }).waitFor();
+  check('刷新后分组、磁贴与拖拽后的顺序都保留', JSON.stringify(await tileOrder()) === JSON.stringify(orderDragged));
+
+  // 落点指示条：原生拖拽进行中读目标磁贴的 data-drop-side，再把鼠标拖回自身松手（不改动数据）
+  const tileCenter = async (label) => {
+    const box = await devRegion().getByRole('button', { name: label }).boundingBox();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  };
+  const [head, next] = [await tileCenter(orderDragged[0]), await tileCenter(orderDragged[1])];
+  await page.mouse.move(head.x, head.y);
+  await page.mouse.down();
+  await page.mouse.move(next.x, next.y, { steps: 6 });
+  const sideOnTarget = await devRegion().getByRole('button', { name: orderDragged[1] }).getAttribute('data-drop-side');
+  await page.mouse.move(head.x, head.y, { steps: 6 });
+  const sideOnSelf = await devRegion().getByRole('button', { name: orderDragged[0] }).getAttribute('data-drop-side');
+  await page.mouse.up();
+  check(
+    '拖拽进行时目标磁贴按方向显示落点指示条，拖回自身不显示',
+    sideOnTarget === 'after' && sideOnSelf === null,
+    JSON.stringify({ sideOnTarget, sideOnSelf }),
+  );
+  check('指示条试拖后数据未被改动', JSON.stringify(await tileOrder()) === JSON.stringify(orderDragged));
+
+  // 首页卡片星标：当前页签没有分组时可就地新建
+  await page.getByRole('tab', { name: /^常用/ }).click();
+  await page.getByRole('heading', { name: '学习', exact: true }).waitFor();
+  const courseCard = page.locator('.bookmark-card', { hasText: '课程主页' }).first();
+  await courseCard.hover();
+  await courseCard.getByRole('button', { name: '加入常用组 课程主页' }).click();
+  const addDialog = page.getByRole('dialog', { name: '加入常用组' });
+  await addDialog.waitFor();
+  check('卡片星标打开「加入常用组」弹窗', await addDialog.getByText(/「课程主页」加入常用组后/).isVisible());
+  await addDialog.getByLabel('新分组名称').fill('学习常用');
+  await addDialog.getByRole('button', { name: '创建并加入' }).click();
+  await page.getByRole('heading', { name: '学习常用', exact: true }).waitFor();
+  check(
+    '星标入口就地新建分组并加入',
+    await page.getByRole('region', { name: '学习常用', exact: true }).getByRole('button', { name: '打开 课程主页' }).isVisible(),
+  );
+  // 加入后卡片上的星标实心（aria-pressed），没加入的保持空心；页签条同步出现星标角标
+  await page.locator('.bookmark-card button[aria-label="加入常用组 课程主页"][aria-pressed="true"]').first().waitFor();
+  check(
+    '加入后卡片星标变为已加入，未加入的保持空心',
+    (await page.locator('.bookmark-card button[aria-label="加入常用组 课程主页"]').first().getAttribute('aria-pressed')) ===
+      'true' &&
+      (await page.locator('.bookmark-card button[aria-label="加入常用组 慢速站点"]').first().getAttribute('aria-pressed')) ===
+        'false',
+  );
+  check(
+    '页签条同步出现常用网站组角标',
+    (await page.getByRole('tab', { name: /^常用/ }).getByLabel('1 个常用网站组').textContent())?.trim() === '1',
+  );
+
+  // 入口意图决定光标落点：「添加网站」直接进搜索框，「编辑分组」进分组名称
+  const studyRegion = page.getByRole('region', { name: '学习常用', exact: true });
+  await studyRegion.getByRole('button', { name: '添加网站' }).click();
+  await groupDialog.waitFor();
+  check(
+    '「添加网站」打开管理弹窗并直接聚焦搜索框',
+    await groupDialog.getByLabel('搜索书签').evaluate((node) => node === document.activeElement),
+  );
+  await groupDialog.getByRole('button', { name: '取消' }).click();
+  await studyRegion.getByRole('button', { name: '编辑分组 学习常用' }).click();
+  await groupDialog.waitFor();
+  check(
+    '「编辑分组」打开管理弹窗并聚焦分组名称',
+    await groupDialog.getByLabel('分组名称', { exact: true }).evaluate((node) => node === document.activeElement),
+  );
+  await groupDialog.getByRole('button', { name: '取消' }).click();
+  check(
+    '网站组分区排在文件夹分区之上',
+    await page.evaluate(() => {
+      const tile = document.querySelector('.site-tile[aria-label="打开 课程主页"]');
+      const card = document.querySelector('.bookmark-card');
+      return Boolean(tile && card) && tile.getBoundingClientRect().bottom <= card.getBoundingClientRect().top;
+    }),
+  );
+
+  // 管理台批量加入：列出全部页签的分组，加入后清空选择
+  await page.goto(`${options}#bookmarks`);
+  await page.getByRole('button', { name: '新建书签' }).first().waitFor();
+  await page.locator('input[aria-label="选择 课程主页"]').first().check();
+  await page.locator('input[aria-label="选择 在线工具"]').first().check();
+  await page.getByRole('button', { name: '加入常用组…' }).click();
+  await page.getByRole('dialog', { name: '加入常用组' }).getByRole('button', { name: /^快捷 › 开发，/ }).click();
+  await page.getByText('已将 2 条书签加入「开发」').waitFor();
+  check('管理台批量加入常用组并清空选择', !(await page.getByText(/已选 \d+ 项/).isVisible().catch(() => false)));
+  // 管理台里已在常用组的书签，行星标同样显示为已加入
+  check(
+    '管理台行上的星标随加入变为已加入',
+    (await page.locator('button[aria-label="加入常用组 课程主页"]').first().getAttribute('aria-pressed')) === 'true' &&
+      (await page.locator('button[aria-label="加入常用组 慢速站点"]').first().getAttribute('aria-pressed')) === 'false',
+  );
+
+  await page.goto(hub);
+  await page.getByRole('tab', { name: /^快捷/ }).click();
+  await devRegion().getByRole('button', { name: '打开 在线工具' }).waitFor();
+  check('批量加入的网站出现在首页分组', (await tileOrder()).length === 4);
+  await noOverflow(page, '网站组页签 1280');
+  await shot(page, 'newtab-site-groups');
+  // 回到默认页签：后续断言沿用「常用」页签的形态
+  await page.getByRole('tab', { name: /^常用/ }).click();
+  await page.getByRole('heading', { name: '工作', exact: true }).waitFor();
+
   await page.getByRole('button', { name: '新建页签' }).click();
   await page.getByRole('dialog', { name: '新建页签' }).getByLabel('页签名称').fill('娱乐');
   await page.getByRole('button', { name: '创建并选择文件夹' }).click();
   await page.getByRole('dialog', { name: /选择文件夹/ }).getByRole('button', { name: '取消' }).click();
   check('新页签创建并激活', await page.getByRole('tab', { name: /娱乐/ }).getAttribute('aria-selected') === 'true');
   check('空页签显示引导', await page.getByRole('heading', { name: '这个页签还没有选择文件夹' }).isVisible());
-  await page.getByRole('tab', { name: /常用/ }).click();
+  await page.getByRole('tab', { name: /^常用/ }).click();
   await page.getByRole('heading', { name: '工作', exact: true }).waitFor();
 
   await page.getByRole('button', { name: '视图设置' }).click();
