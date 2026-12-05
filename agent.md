@@ -15,7 +15,7 @@ npm run typecheck   # TypeScript 必须零错误
 npm run test        # 前端 + 后端全部单元/组件测试，必须 100% 通过
 ```
 
-当前基线（2026-11-15 实测）：**42 个测试文件 / 729 例全绿**，覆盖率语句 **93.96%** / 分支 **87.58%** / 函数 **92.52%** / 行 **95.58%**，`npm run e2e` **75 项断言全绿**。用例数或断言数变化时，同步更新此处与 README 徽章。
+当前基线（2026-12-06 实测）：**46 个测试文件 / 866 例全绿**，覆盖率语句 **94.13%** / 分支 **87.83%** / 函数 **93.19%** / 行 **95.89%**，`npm run e2e` **96 项断言全绿**。用例数或断言数变化时，同步更新此处与 README 徽章。
 
 门禁判定：
 
@@ -30,7 +30,7 @@ npm run test        # 前端 + 后端全部单元/组件测试，必须 100% 通
 
 - 提交信息使用中文前缀：`feat: ` / `fix: ` / `test: ` / `chore: ` / `docs: ` / `perf: ` / `refactor: `。
 - 一个逻辑变更一个提交；行为修复与大规模重构不混在同一提交，保证可单独回滚。
-- 涉及页面主流程（首页/搜索/管理台/清理/备份）的改动，仍需在本地运行 `npm run build` 与 `npm run e2e`（真实 Chromium，75 项断言）确认后再提交。CI（`.github/workflows/ci.yml`）已接入 E2E（v3 残留 #3）：`npx playwright install chromium` 后经 xvfb 运行，本地复核不能因此省略——CI 只覆盖 main 与 PR，本地迭代阶段的浏览器回归仍靠自己兜住。
+- 涉及页面主流程（首页/搜索/管理台/清理/备份）的改动，仍需在本地运行 `npm run build` 与 `npm run e2e`（真实 Chromium，96 项断言）确认后再提交。CI（`.github/workflows/ci.yml`）已接入 E2E（v3 残留 #3）：`npx playwright install chromium` 后经 xvfb 运行，本地复核不能因此省略——CI 只覆盖 main 与 PR，本地迭代阶段的浏览器回归仍靠自己兜住。
 - 提交前检查 `git status`，不提交无关文件；`dist/`、`test-results/`、`node_modules/`、`dist.pem` / `dist.crx` 永不入库。
 
 ## 3. 测试质量要求

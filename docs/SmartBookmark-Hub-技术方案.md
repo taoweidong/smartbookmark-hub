@@ -145,12 +145,23 @@ export interface SearchResult {
   query?: string;                           // kind === 'web' 时携带原始查询词，避免 UI 从标题文案反解
 }
 
+/** 常用网站组：从书签里手动标记的快捷入口，bookmarkIds 的顺序即展示顺序（v1.5） */
+export interface SiteGroup {
+  id: string; name: string;
+  bookmarkIds: string[];                     // 书签 id；书签被删除后悬空，渲染时跳过、保存分组时清理
+}
+export interface DashboardTab {
+  id: string; name: string;
+  folderIds: string[];
+  siteGroups?: SiteGroup[];                  // v1.5 新增；旧存档没有该键，normalize 不回填，读取走 siteGroupsOf()
+}
+
 export interface Settings {
   theme: 'light' | 'dark' | 'system';
   accent: 'gilt' | 'azure' | 'verdant' | 'magenta';
   dashboard: {
     folderIds: string[];                    // R2：用户选择的原生文件夹
-    tabs: { id: string; name: string; folderIds: string[] }[];
+    tabs: DashboardTab[];                    // 页签 = 首页一页：所选文件夹 + 常用网站组
     activeTabId: string;
     layout: 'grid' | 'list';
     cardSize: 'sm' | 'md' | 'lg';
@@ -201,7 +212,7 @@ export interface TrashNode {
 
 | 存储 | 键 / 库 | 内容 | 配额考量 |
 |---|---|---|---|
-| `chrome.storage.local` | `sbh:settings` | Settings（含标签映射） | 小对象；标签超 5000 条时迁 IndexedDB |
+| `chrome.storage.local` | `sbh:settings` | Settings（含标签映射、页签与常用网站组） | 小对象；标签超 5000 条时迁 IndexedDB |
 | IndexedDB `sbh` | `cache` | 搜索索引快照、`LinkHealth`（按 canonicalUrl） | 万级书签无压力 |
 | IndexedDB `sbh` | `reports` | ScanReport（最近 10 份） | 支持断点续扫 |
 | IndexedDB `sbh` | `trash` | TrashBatch（最近 20 批 / 上限 2000 节点） | 撤销与回收站 |
@@ -390,8 +401,9 @@ canonicalUrl(url, { ignoreWww }):
 - 首屏主题预设：三入口 HTML 在水合前经 `public/theme-boot.js` 同步应用主题（镜像 localStorage → chrome.storage 兜底），浅色用户不闪深色
 - 顶部两层命令栏：品牌单行字标 + 居中搜索胶囊（焦点鎏金环、`Ctrl K` 提示、书签/历史/网页范围 chips）+ 主题切换/管理台；第二层页签条 + 视图齿轮 + 「选择文件夹」（恒可见）
 - 可折叠视图栏：布局/卡片尺寸/排序/每组数量/背景/主色/统计/重置视图，默认收起，展开态写入 `dashboard.viewBarOpen` 持久化（M2）
-- 单行概览条：时段问候 + 日期（唯一 h1）｜页签摘要（N 文件夹 · N 书签）｜「其余 N 条 ⌘K」聚焦搜索 chip｜四项行内迷你统计（书签总数 / 文件夹数 / 近 7 天新增 / 链接健康度，等宽数字）｜「仅存本机」chip；窄屏 flex-wrap 换行（M2）
-- 页签条：用户自定义分组（工作/学习/娱乐…），可增删改名，每组独立选择文件夹
+- 单行概览条：时段问候 + 日期（唯一 h1）｜页签摘要（N 网站组 · N 文件夹 · N 书签；只有网站组、没选文件夹时省略「0 文件夹」）｜「其余 N 条 ⌘K」聚焦搜索 chip｜四项行内迷你统计（书签总数 / 文件夹数 / 近 7 天新增 / 链接健康度，等宽数字）｜「仅存本机」chip；窄屏 flex-wrap 换行（M2）
+- 页签条：用户自定义分组（工作/学习/娱乐…），可增删改名，每组独立选择文件夹；带常用网站组的页签显示星标角标与分组数（只有网站组时不再显示「0」个文件夹）
+- 常用网站组（v1.5）：页签行「网站组」打开管理弹窗（分组增删与排序、成员增删与排序并显示展示序号、按标题/网址/拼音/标签搜索或按文件夹浏览勾选；从「添加网站」进入直接聚焦搜索框，从「编辑分组」进入聚焦分组名称）；分组固定显示在该页签顶部、文件夹分区之上，每组一个分区 = 标题行（可拖拽调序）+ 紧凑磁贴网格（favicon 为主，最小宽度随卡片档位取 84/104/128px）；磁贴拖到磁贴上落位（目标磁贴按插入方向显示落点指示条）、拖到组标题或空白处移入该组；点击/中键/回车新标签页打开；首页卡片星标与管理台的行操作、批量操作共用「加入常用组」弹窗，已在组里的书签在首页卡片与管理台行上星标实心（`aria-pressed`）
 - 左侧 sticky 文件夹导航（选中文件夹 + 计数 + 「选择文件夹」）
 - 主区：按文件夹分区的卡片网格（尺寸 sm/md/lg 可调，grid/list 可切）
 - 卡片：favicon、两行标题、等宽 host、文件夹标签、健康状态点；hover 浮起 + 露出操作（新标签打开/复制/编辑/删除）；键盘可达焦点环
@@ -434,7 +446,7 @@ Hello-Chrome-Extension/
 │  ├─ core/
 │  │  ├─ types.ts  backend.ts  chromeBackend.ts  demoBackend.ts  fixtures.ts
 │  │  ├─ bookmarks.ts  url.ts  pinyin.ts  search.ts
-│  │  ├─ settings.ts  cache.ts  store.ts  trash.ts
+│  │  ├─ settings.ts  cache.ts  store.ts  trash.ts  siteGroups.ts
 │  │  ├─ exportHtml.ts  importHtml.ts  format.ts
 │  │  └─ cleaner/{pool.ts,deadLinks.ts,duplicates.ts,emptyFolders.ts,scan.ts}
 │  ├─ ui/
@@ -503,6 +515,7 @@ Hello-Chrome-Extension/
 **功能**
 - [ ] 首页只展示用户在文件夹选择器中勾选的原生文件夹，增删勾选后首页即时反映
 - [ ] 首页页签可创建/改名/删除，各页签独立保存文件夹选择
+- [ ] 首页页签可配置常用网站组：从书签标记、拖拽排序与跨组移动、一键新标签页打开，刷新后保留
 - [ ] 地址栏输入 `bm zhihu` 出现书签优先建议，回车打开；`bm` + 生僻词最后一条为默认引擎网页搜索
 - [ ] 首页/popup/管理台搜索：中文、拼音首字母（`zh` → 知乎）、URL 片段、标签均可命中；↑↓ 选择、Enter 新标签页打开、Esc 关闭
 - [ ] 管理台可新建文件夹/书签、重命名、拖拽移动、批量删除，且 Chrome 原生书签栏同步变化
@@ -545,3 +558,9 @@ Hello-Chrome-Extension/
   1. 首页顶部收敛为两层命令栏，视图设置移入可折叠视图栏，`Settings.dashboard` 新增 `viewBarOpen`（默认 `false`，形状防御回退），展开态持久化（§4/§7.3 已同步）；
   2. 问候/日期/页签摘要/「其余 N 条」搜索 chip/四项统计/「仅存本机」合并为单行概览条（`role="group" aria-label="首页概览"`），统计四卡在首页下线为行内迷你统计，`showStats` 语义不变（§7.3/§7.4 已同步）；
   3. 实测首卡 Y 由 389（1280×900）降至 175，顶部高度 153→95px，窄屏 225→95px；详见 [界面交互与首页展示优化-实施计划.md](./界面交互与首页展示优化-实施计划.md) M2。
+- **v1.5（2026-12-06）**：同步常用网站组——
+  1. `DashboardTab` 新增可选 `siteGroups: SiteGroup[]`（`{ id, name, bookmarkIds }`），旧存档不回填、`normalize` 做形状防御；分组逻辑收敛到纯函数模块 `src/core/siteGroups.ts`（§4/§8 已同步）；
+  2. 设置写入新增 `updateTabs(transform, patch?)`：经串行队列基于**最新页签**做变换，`store.updateTabs` 据此让连续的分组操作（连点星标、连拖磁贴）不互相覆盖；`patch`（对象或基于变换后页签计算的函数）与页签数组同一次落盘；页签与 patch 都未变化时不写盘；
+  3. 「恢复默认设置」保留常用网站组并按页签顺序归入默认页签（与标签同属用户数据）；JSON 备份仍不含首页页签与网站组配置（恢复会生成新书签 id，需单独的 idMap 重映射设计）；
+  4. 首页新增网站组分区（页签顶部）与管理弹窗 `src/pages/newtab/{SiteGroups,SiteGroupManager}.tsx`；首页卡片星标与管理台行/批量操作共用 `src/ui/components/AddToSiteGroup.tsx`（§7.3 已同步）；
+  5. 首页所有页签写入（页签条拖拽调序、文件夹选择保存、页签新建/改名/删除）统一走 `updateTabs` 队列变换，不再用组件或确认框闭包里的页签快照整体覆盖——连续两次拖拽会丢掉前一次的重排，确认框打开期间在管理台加进网站组的改动会被删除页签冲掉；`Modal` 新增 `initialFocus`，管理弹窗按入口意图决定初始焦点；已在组里的书签星标实心（`BookmarkCard.marked`）；磁贴拖拽增加按方向的落点指示条（`data-drop-side`）。

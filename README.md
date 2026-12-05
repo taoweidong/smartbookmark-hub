@@ -11,7 +11,7 @@
 [![CI](https://github.com/taoweidong/smartbookmark-hub/actions/workflows/ci.yml/badge.svg)](https://github.com/taoweidong/smartbookmark-hub/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Manifest V3](https://img.shields.io/badge/Manifest%20V3-Chrome%20%E2%89%A5%20116-4285F4?logo=googlechrome&logoColor=white)](docs/SmartBookmark-Hub-技术方案.md)
-[![Tests](https://img.shields.io/badge/tests-729%20passing-brightgreen)](src)
+[![Tests](https://img.shields.io/badge/tests-866%20passing-brightgreen)](src)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)](package.json)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-ff69b4.svg)](https://github.com/taoweidong/smartbookmark-hub/pulls)
 
@@ -31,6 +31,9 @@
 
 - **🏠 可视化首页**（接管新标签页）
   按你勾选的原生文件夹分区展示书签卡片；多页签（工作 / 学习 / 娱乐…）独立配置文件夹；网格 / 列表布局、三档卡片尺寸、四色主题强调、亮暗模式与自定义背景收进可折叠视图栏（展开态记忆），「选择文件夹」恒可见；问候、日期、页签摘要与书签总数 / 近 7 天新增 / 链接健康度合并为单行概览，首屏优先留给书签内容。
+
+- **⚡ 常用网站组**
+  把最常用的网站从书签里逐个标记出来，按场景分成多组，固定显示在首页该页签顶部，一键打开不用搜索。磁贴可拖拽排序、拖进另一组（拖动时有落点指示条），分组之间也能拖拽调序；三处标记入口——首页卡片悬停星标、网站组管理弹窗（标题 / 网址 / 拼音 / 标签搜索或按文件夹浏览）、管理台的行操作与批量加入，已在组里的书签星标显示为实心。页签条用星标角标标出各页签的分组数。所有书签依然只是原生收藏夹里的那一份，标记关系只存本机。
 
 - **🔎 书签优先的全局搜索**
   三个入口共用同一引擎：地址栏关键字 `bm`、页面内搜索胶囊（`Ctrl/⌘ + K`）、工具栏弹窗。排序恒定 **书签 → 历史 → 网页**，支持中文、拼音首字母（`zh` → 知乎）、全拼（`zhifu`）、URL 片段与标签模糊匹配；↑↓ 选择、Enter 新标签页打开、Esc 关闭；地址栏回车项按 scheme 识别：可导航 scheme（http/https/chrome/file/ftp/about 等）直接打开，其余自由文本交给浏览器默认搜索引擎兜底。
@@ -78,6 +81,8 @@ npm run dev            # Vite 开发服务器，内置示例书签（Demo 模式
 | 结果上下选择 / 新标签页打开 / 关闭 | `↑↓` / `Enter` / `Esc` |
 
 > 首次使用：打开首页 → 点「选择文件夹」勾选想展示的文件夹 → 保存到页签。新标签页接管如需恢复，可在 Chrome 提示条中关闭接管，本扩展所有页面仍可正常访问。
+>
+> 常用网站组：点页签行右侧的「网站组」新建分组，在弹窗里搜索或按文件夹浏览并勾选书签；也可以直接在书签卡片上悬停点星标加入。每组最多 48 个网站、每个页签最多 12 个分组。
 
 ## 🛠 开发
 
@@ -86,9 +91,9 @@ npm install            # Node 20+，无需额外全局依赖
 npm run dev            # 网页预览（Demo 数据）
 npm run build          # 构建扩展产物到 dist/
 npm run typecheck      # TypeScript 严格类型检查
-npm run test           # Vitest 单元 + 组件测试（42 文件 / 729 例，含 src/core 与 src/background）
-npm run test:coverage  # Vitest 覆盖率报告（v8，输出 coverage/；语句 94% / 分支 87.6%）
-npm run e2e            # Playwright 驱动真实 Chromium 的端到端验证（75 项断言）
+npm run test           # Vitest 单元 + 组件测试（46 文件 / 866 例，含 src/core 与 src/background）
+npm run test:coverage  # Vitest 覆盖率报告（v8，输出 coverage/；语句 94.1% / 分支 87.8%）
+npm run e2e            # Playwright 驱动真实 Chromium 的端到端验证（96 项断言）
 npm run package        # 打包 dist/ 为 zip
 npm run icons          # 重新生成品牌图标
 ```
